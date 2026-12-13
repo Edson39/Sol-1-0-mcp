@@ -16,7 +16,7 @@ foto pra montar o modelo o mais fiel possível.
 
 | Ferramenta | O que faz |
 |---|---|
-| `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb` |
+| `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb`. Com `incluir_glb_base64: true`, devolve também o `.glb` em base64 em `structuredContent.glb_base64` (com `glb_tamanho_bytes`), pra embutir em HTML/jogo |
 | `listar_categorias` | Lista as 20 categorias e subtipos |
 | `status` | Servidor no ar, tempo ligado, modelos gerados |
 
@@ -73,7 +73,15 @@ foto pra montar o modelo o mais fiel possível.
   ainda é entregue, com prévia simplificada se necessário. O
   gerador do bot Sol no Discord e da Sol 1.0 **não** usa modo
   leve: continua com qualidade total.
-- **Links do `.glb` são temporários** (~1 hora): baixe logo.
+- **Links do `.glb` são temporários** (até **24 horas** enquanto o
+  servidor estiver no ar; reinício/deploy apaga o disco efêmero
+  antes): baixe ou embuta logo. **CORS é liberado**
+  (`Access-Control-Allow-Origin: *`, com preflight `OPTIONS`) em
+  `/files/*` e `/mcp`, então um jogo/página de outra origem
+  consegue buscar o `.glb` direto do link. Pra não depender de
+  link nenhum, peça `incluir_glb_base64: true` e embuta o base64
+  no HTML (a resposta cresce ~33% sobre o tamanho do `.glb`,
+  típico 100 KB–1,5 MB).
 - O recorte de fundo usa só o modelo leve (u2netp); foto com fundo
   muito poluído pode identificar pior que no bot.
 - É o mesmo gerador por peças do bot: aproxima a foto, não é

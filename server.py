@@ -4,7 +4,9 @@
 Protocolo MCP (streamable HTTP) implementado direto em JSON-RPC 2.0
 sobre a biblioteca padrao, sem SDK: initialize, ping, tools/list e
 tools/call. Rota MCP: POST /mcp. Saude: GET /. Arquivos gerados:
-GET /files/<id>.glb e /files/<id>-previa.png (temporarios, ~1h).
+GET /files/<id>.glb e /files/<id>-previa.png (temporarios, ate
+24h enquanto o servidor estiver no ar; CORS liberado pra qualquer
+pagina/jogo buscar o .glb de outra origem).
 
 Ferramentas: gerar_modelo_3d, listar_categorias, status.
 
@@ -40,6 +42,10 @@ TOKEN = os.environ.get("MCP_TOKEN", "").strip()
 LIGHT = os.environ.get("SOL_LIGHT_MODE", "1") == "1"
 MAX_RSS_MB = int(os.environ.get("SOL_MAX_RSS_MB", "420"))
 WORK = os.environ.get("SOL_WORK_DIR", "/tmp/sol-mcp")
+# Validade dos links /files: 24h (disco efemero do Render;
+# reinicio/deploy apaga antes). Limpeza tambem limita o total.
+FILE_TTL_S = int(float(os.environ.get("SOL_FILE_TTL_HOURS", "24")) * 3600)
+MAX_WORK_MB = int(os.environ.get("SOL_MAX_WORK_MB", "200"))
 os.makedirs(WORK, exist_ok=True)
 START = time.time()
 GEN_LOCK = threading.Lock()  # 1 geracao por vez (RAM do plano free)
@@ -403,7 +409,10 @@ TOOLS = [
             "animal, aviao, barco, robo, casa, caminhao, trem, "
             "helicoptero, foguete, tenis etc.), analisa cores/proporcoes "
             "daquela foto e monta o modelo o mais fiel possivel. "
-            "Devolve a previa como imagem e o link para baixar o .glb."),
+            "Devolve a previa como imagem e o link para baixar o .glb "
+            "(CORS liberado, vale ate 24h). Com incluir_glb_base64=true "
+            "devolve tambem o .glb em base64, pra embutir em HTML/jogo "
+            "sem depender do link."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -422,6 +431,15 @@ TOOLS = [
                     "enum": sorted(CATEGORIAS),
                     "description": "Forca a categoria (opcional; sem ela "
                                    "o Sol identifica pela imagem/texto)."},
+                "incluir_glb_base64": {
+                    "type": "boolean",
+                    "description": "Se true, devolve tambem o arquivo "
+                                   ".glb codificado em base64 em "
+                                   "structuredContent.glb_base64 (e o "
+                                   "tamanho em glb_tamanho_bytes), pra "
+                                   "embutir em HTML/jogo. Aumenta a "
+                                   "resposta em ~33% sobre o tamanho do "
+                                   ".glb (tipico: 100KB-1,5MB)."},
             },
         },
     },
@@ -449,7 +467,8 @@ def call_tool(name, args, base_url):
         return {"content": [{"type": "text", "text": json.dumps({
             "servidor": "Sol 1.0 MCP (Alves Cloud)", "no_ar": True,
             "ligado_ha_s": int(time.time() - START),
-            "modo_leve": LIGHT,
+            "modo_leve": LIGHT, "cors": True,
+            "validade_links_h": FILE_TTL_S // 3600,
             "categorias": len(CATEGORIAS), **STATS},
             ensure_ascii=False, indent=2)}]}
     if name != "gerar_modelo_3d":
@@ -475,7 +494,8 @@ def call_tool(name, args, base_url):
                 and args.get("imagem_base64") else "")
              + f". Gerado em {r['tempo_s']}s.\n"
              f"Baixar o .glb: {glb_url}\nPrevia: {previa_url}\n"
-             "(links temporarios, valem por ~1 hora)")
+             f"(links temporarios, valem ate {FILE_TTL_S // 3600}h "
+             "enquanto o servidor estiver no ar; CORS liberado)")
     content = [{"type": "text", "text": texto}]
     if r["previa"]:
         content.append({
@@ -486,10 +506,19 @@ def call_tool(name, args, base_url):
                     "name": f"modelo-{r['tipo']}.glb",
                     "mimeType": "model/gltf-binary",
                     "description": "Arquivo .glb do modelo gerado"})
-    return {"content": content,
-            "structuredContent": {"tipo": r["tipo"], "glb_url": glb_url,
-                                  "previa_url": previa_url,
-                                  "tempo_s": r["tempo_s"]}}
+    structured = {"tipo": r["tipo"], "glb_url": glb_url,
+                  "previa_url": previa_url, "tempo_s": r["tempo_s"],
+                  "validade_links_h": FILE_TTL_S // 3600}
+    if args.get("incluir_glb_base64"):
+        dados = open(r["glb"], "rb").read()
+        structured["glb_base64"] = base64.b64encode(dados).decode()
+        structured["glb_tamanho_bytes"] = len(dados)
+        content[0]["text"] += (
+            f"\n.glb em base64 incluido em structuredContent."
+            f"glb_base64 ({len(dados)} bytes; "
+            f"{len(structured['glb_base64'])} caracteres) — da pra "
+            "embutir direto em HTML/jogo, sem depender do link.")
+    return {"content": content, "structuredContent": structured}
 
 
 def handle_rpc(msg, base_url):
@@ -536,6 +565,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body=b"", ctype="application/json"):
         self.send_response(code)
+        # CORS liberado: jogo/pagina de qualquer origem consegue
+        # buscar o .glb de /files (e chamar o /mcp) sem Failed to fetch.
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods",
+                         "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers",
+                         "Content-Type, Authorization, Mcp-Session-Id, "
+                         "MCP-Protocol-Version, Last-Event-ID")
+        self.send_header("Access-Control-Expose-Headers",
+                         "Content-Length, Content-Type, Mcp-Session-Id")
+        self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -555,13 +595,18 @@ class Handler(BaseHTTPRequestHandler):
             (parse_qs(query).get("token") or [""])[0]
         return hmac.compare_digest(cand, TOKEN)
 
+    def do_OPTIONS(self):
+        # preflight do navegador (fetch de outra origem)
+        return self._send(204)
+
     def do_GET(self):
         u = urlparse(self.path)
         if u.path in ("/", "/health"):
             return self._send(200, json.dumps({
                 "servico": "Sol 1.0 MCP — gerador de modelos 3D",
                 "mcp": "/mcp", "categorias": len(CATEGORIAS),
-                "auth": bool(TOKEN)}).encode())
+                "auth": bool(TOKEN), "cors": True,
+                "validade_links_h": FILE_TTL_S // 3600}).encode())
         m = re.fullmatch(r"/files/([a-f0-9]{12}(-previa)?\.(glb|png))", u.path)
         if m:
             path = os.path.join(WORK, m.group(1))
@@ -602,14 +647,24 @@ class Handler(BaseHTTPRequestHandler):
 def limpar_antigos():
     while True:
         time.sleep(900)
-        limite = time.time() - 3600
+        limite = time.time() - FILE_TTL_S
+        arquivos = []
         for f in os.listdir(WORK):
             p = os.path.join(WORK, f)
             try:
-                if os.path.getmtime(p) < limite:
-                    os.remove(p)
+                arquivos.append((os.path.getmtime(p),
+                                 os.path.getsize(p), p))
             except OSError:
                 pass
+        # expira por idade (24h) e limita o total em disco
+        total = sum(t for _, t, _ in arquivos)
+        for mtime, tamanho, p in sorted(arquivos):
+            if mtime < limite or total > MAX_WORK_MB * 1024 * 1024:
+                try:
+                    os.remove(p)
+                    total -= tamanho
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":
