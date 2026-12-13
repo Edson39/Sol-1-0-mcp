@@ -1,0 +1,254 @@
+"""Studio preview renderer shared by the 3D model bot scripts.
+
+Gradient cyclorama backdrop, big soft area lights (key/fill/rim),
+contact shadow, model framed to fill the shot. Renders with Cycles
+CPU + denoiser; removes every helper object afterwards so the .glb
+export only contains the model.
+"""
+import math
+import os
+
+import bpy
+from mathutils import Vector
+
+
+def _bounds():
+    pts = []
+    for o in bpy.context.scene.objects:
+        if o.type == "MESH":
+            pts += [o.matrix_world @ Vector(c) for c in o.bound_box]
+    lo = Vector((min(v.x for v in pts), min(v.y for v in pts),
+                 min(v.z for v in pts)))
+    hi = Vector((max(v.x for v in pts), max(v.y for v in pts),
+                 max(v.z for v in pts)))
+    return lo, hi
+
+
+def _cyclorama(center, radius, floor_z, material):
+    """Curved studio backdrop: floor sweeping up into a wall."""
+    verts, faces = [], []
+    # profile in (distance from center axis, z), revolved only behind
+    prof = [(0.0, floor_z), (radius * 0.55, floor_z),
+            (radius * 0.85, floor_z + radius * 0.06),
+            (radius * 0.98, floor_z + radius * 0.35),
+            (radius, floor_z + radius * 0.9),
+            (radius, floor_z + radius * 1.8)]
+    segs = 24
+    for r, z in prof:
+        for i in range(segs + 1):
+            a = math.radians(-180 + 360 * i / segs)  # full studio sweep
+            verts.append((center.x + math.sin(a) * r,
+                          center.y + math.cos(a) * r, z))
+    ring = segs + 1
+    for li in range(len(prof) - 1):
+        for i in range(segs):
+            a = li * ring + i
+            faces.append((a, a + 1, a + ring + 1, a + ring))
+    mesh = bpy.data.meshes.new("EstudioFundo")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    o = bpy.data.objects.new("EstudioFundo", mesh)
+    bpy.context.collection.objects.link(o)
+    mesh.materials.append(material)
+    for p in mesh.polygons:
+        p.use_smooth = True
+    return o
+
+
+def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
+                  target_frac=0.5, theme=None, zoom=0.92):
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    # Speed (2026-12-12): 12 samples at 840px took ~47s on this CPU.
+    # The studio scene is mostly direct light + denoiser, so fewer
+    # samples with adaptive sampling, shallower bounces and no light
+    # tree (only 3 lights) look the same in Discord at a fraction of
+    # the time. PREVIEW_* env vars exist for tuning/retry fallbacks.
+    scene.cycles.samples = int(os.environ.get("PREVIEW_SAMPLES", "4"))
+    scene.cycles.use_adaptive_sampling = True
+    scene.cycles.adaptive_threshold = float(
+        os.environ.get("PREVIEW_THRESHOLD", "0.03"))
+    scene.cycles.adaptive_min_samples = 2
+    scene.cycles.max_bounces = int(os.environ.get("PREVIEW_BOUNCES", "2"))
+    scene.cycles.diffuse_bounces = 1
+    scene.cycles.glossy_bounces = 2
+    scene.cycles.transmission_bounces = 1
+    scene.cycles.volume_bounces = 0
+    scene.cycles.caustics_reflective = False
+    scene.cycles.caustics_refractive = False
+    scene.cycles.transparent_max_bounces = 2
+    scene.cycles.blur_glossy = 1.0
+    scene.cycles.sample_clamp_indirect = 3.0
+    try:
+        scene.cycles.use_light_tree = False
+    except Exception:
+        pass
+    scene.cycles.device = "CPU"
+    scene.cycles.use_denoising = True
+    try:
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.denoising_prefilter = "FAST"
+        scene.cycles.denoising_quality = "BALANCED"
+    except Exception:
+        pass
+    if not os.environ.get("PREVIEW_NO_FAST_GI"):
+        try:  # contact occlusion in the joints/crevices
+            scene.cycles.use_fast_gi = True
+            scene.cycles.ao_factor = 0.55
+            scene.cycles.ao_distance = 1.2
+        except Exception:
+            pass
+    simple = bool(os.environ.get("PREVIEW_SIMPLE"))
+    if simple:
+        res_x, res_y = 640, int(640 * res_y / res_x)
+    scene.render.resolution_x = res_x
+    scene.render.resolution_y = res_y
+    scene.render.film_transparent = False
+    try:
+        scene.view_settings.view_transform = "AgX"
+        scene.view_settings.look = (
+            "Punchy" if theme == "azul" else "Medium High Contrast")
+    except Exception:
+        pass
+    scene.view_settings.exposure = 0.05 if theme == "azul" else 0.02
+
+    # soft gradient world (light from above, gentle blue-grey below)
+    world = bpy.data.worlds.new("EstudioWorld")
+    scene.world = world
+    world.use_nodes = True
+    nt = world.node_tree
+    bg = nt.nodes["Background"]
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "LINEAR"
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.35
+    ramp.color_ramp.elements[1].position = 0.75
+    if theme == "azul":  # dark blue studio like the site illustration
+        ramp.color_ramp.elements[0].color = (0.001, 0.006, 0.035, 1)
+        ramp.color_ramp.elements[1].color = (0.002, 0.025, 0.12, 1)
+    else:
+        ramp.color_ramp.elements[0].color = (0.10, 0.17, 0.32, 1)
+        ramp.color_ramp.elements[1].color = (0.55, 0.62, 0.78, 1)
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    nt.links.new(coord.outputs["Generated"], grad.inputs["Vector"])
+    nt.links.new(grad.outputs["Color"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
+    bg.inputs[1].default_value = 0.40 if theme == "azul" else 0.38
+
+    lo, hi = _bounds()
+    center = (lo + hi) / 2
+    dims = hi - lo
+    size = max(dims.length, 0.5)
+
+    # backdrop material: pale studio grey-blue, very matte
+    bm = bpy.data.materials.new("EstudioMat")
+    bm.use_nodes = True
+    bsdf = bm.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (
+        (0.0, 0.001, 0.006, 1) if theme == "azul" else (0.13, 0.20, 0.34, 1))
+    bsdf.inputs["Roughness"].default_value = 0.55 if theme == "azul" else 0.95
+    backdrop = _cyclorama(center, size * 2.6, lo.z - 0.002, bm)
+    # glossy studio floor disc: soft reflection of the model
+    fm = bpy.data.materials.new("EstudioChao")
+    fm.use_nodes = True
+    fbsdf = fm.node_tree.nodes["Principled BSDF"]
+    fbsdf.inputs["Base Color"].default_value = (
+        (0.001, 0.004, 0.024, 1) if theme == "azul"
+        else (0.13, 0.20, 0.34, 1))
+    fbsdf.inputs["Roughness"].default_value = float(
+        os.environ.get("PREVIEW_FLOOR_ROUGH",
+                       "0.06" if theme == "azul" else "0.48"))
+    if theme == "azul":  # mirrored floor like the illustration
+        fbsdf.inputs["Metallic"].default_value = 0.85
+    try:
+        fbsdf.inputs["Coat Weight"].default_value = (
+            1.0 if theme == "azul" else 0.22)
+        fbsdf.inputs["Coat Roughness"].default_value = (
+            0.03 if theme == "azul" else 0.12)
+    except Exception:
+        pass
+    bpy.ops.mesh.primitive_circle_add(
+        radius=size * 2.3, vertices=32, fill_type="NGON",
+        location=(center.x, center.y, lo.z + 0.001))
+    floor = bpy.context.active_object
+    floor.name = "EstudioChao"
+    floor.data.materials.append(fm)
+
+    # contact shadow: soft dark disc grounding the model
+    sm = bpy.data.materials.new("EstudioSombra")
+    sm.use_nodes = True
+    try:
+        sm.surface_render_method = "BLENDED"
+    except Exception:
+        pass
+    sbsdf = sm.node_tree.nodes["Principled BSDF"]
+    sbsdf.inputs["Base Color"].default_value = (0.01, 0.015, 0.03, 1)
+    sbsdf.inputs["Alpha"].default_value = 0.13
+    sbsdf.inputs["Roughness"].default_value = 1.0
+    bpy.ops.mesh.primitive_circle_add(
+        radius=max(dims.x, dims.y) * 0.52, vertices=40, fill_type="NGON",
+        location=(center.x, center.y, lo.z + 0.004))
+    shadow = bpy.context.active_object
+    shadow.name = "EstudioSombra"
+    shadow.scale = (1.0, max(0.45, min(1.0, dims.y / max(dims.x, 0.01))), 1.0)
+    shadow.data.materials.append(sm)
+
+    # camera: fit the bounding sphere in frame with a small margin
+    az = 35 if simple else azimuth
+    elev = 0.40 if simple else elevation
+    target = Vector((center.x, center.y,
+                     lo.z + dims.z * target_frac))
+    radius = size / 2
+    fov = math.radians(40)
+    dist = radius / math.tan(fov / 2) * zoom
+    cam_loc = target + Vector((math.sin(math.radians(az)) * dist,
+                               -math.cos(math.radians(az)) * dist,
+                               size * elev))
+    bpy.ops.object.camera_add(location=cam_loc)
+    cam = bpy.context.active_object
+    cam.data.lens = 50
+    cam.data.dof.use_dof = False
+    cam.data.dof.focus_distance = (target - cam_loc).length
+    cam.data.dof.aperture_fstop = 8.0  # gentle depth, model stays sharp
+    cam.rotation_euler = (target - cam.location).to_track_quat(
+        "-Z", "Y").to_euler()
+    scene.camera = cam
+
+    # three big soft area lights: key, fill, rim
+    lights = []
+    if theme == "azul":  # dramatic side key + blue rim, weak fill
+        specs = [
+            (Vector((size * 1.9, -size * 1.3, size * 1.1)), 950,
+             size * 1.1, (1.0, 0.97, 0.92)),
+            (Vector((-size * 1.8, -size * 1.2, size * 0.5)), 90,
+             size * 1.8, (0.55, 0.75, 1.0)),
+            (Vector((-size * 0.4, size * 1.9, size * 1.5)), 800,
+             size * 1.0, (0.25, 0.55, 1.0)),
+        ]
+    else:
+        specs = [
+            (Vector((size * 1.4, -size * 1.6, size * 1.8)), 700,
+             size * 1.6, (1.0, 0.96, 0.90)),
+            (Vector((-size * 1.7, -size * 1.1, size * 0.8)), 190,
+             size * 1.8, (0.82, 0.90, 1.0)),
+            (Vector((size * 0.2, size * 1.8, size * 1.6)), 560,
+             size * 1.2, (0.90, 0.95, 1.0)),
+            (Vector((-size * 1.9, -size * 0.4, size * 0.55)), 150,
+             size * 0.9, (1.0, 0.72, 0.42)),
+        ]
+    for offset, energy, lsize, lcolor in specs:
+        bpy.ops.object.light_add(type="AREA", location=center + offset)
+        light = bpy.context.active_object
+        light.data.energy = energy * (size / 2.2) ** 2
+        light.data.color = lcolor
+        light.data.shape = "DISK"
+        light.data.size = lsize
+        light.rotation_euler = (center - light.location).to_track_quat(
+            "-Z", "Y").to_euler()
+        lights.append(light)
+
+    scene.render.filepath = preview
+    bpy.ops.render.render(write_still=True)
+    for o in [cam, backdrop, floor, shadow] + lights:
+        bpy.data.objects.remove(o, do_unlink=True)
+    print("PREVIEW_OK", preview)

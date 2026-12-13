@@ -1,0 +1,5 @@
+# So o necessario: recorte de fundo (onnxruntime + u2netp) e analise
+# de cores (Pillow). O servidor MCP usa so a biblioteca padrao.
+pillow>=10.0
+numpy>=1.26
+onnxruntime>=1.17

@@ -1,0 +1,15 @@
+# Blueprint do Render: New > Blueprint, apontando pro repositorio
+# com esta pasta. Ou crie o Web Service na mao (Docker, plano Free).
+services:
+  - type: web
+    name: sol-1-0-mcp
+    runtime: docker
+    plan: free
+    region: virginia
+    healthCheckPath: /
+    envVars:
+      # Token de acesso ao MCP. Gere um valor qualquer (ex.: uma senha
+      # longa) e use na URL do conector: .../mcp?token=SEU_TOKEN
+      # Deixe vazio para acesso aberto (nao recomendado).
+      - key: MCP_TOKEN
+        sync: false
