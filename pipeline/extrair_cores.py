@@ -69,7 +69,72 @@ def keep_main_subject(im):
             comps.append(comp)
     if len(comps) < 2:
         return im
-    comps.sort(key=len, reverse=True)
+    # rodada 13: the main subject is the one the user framed, near
+    # the centre -- not simply the largest blob. A solid building
+    # at the frame edge outweighed the train in front of it and
+    # was kept as "the subject". Score area against distance of
+    # the component centre from the frame centre.
+    def _centre_score(c):
+        xs = [q[0] for q in c]; ys = [q[1] for q in c]
+        cx = (min(xs) + max(xs)) / 2 / max(1, w)
+        cy = (min(ys) + max(ys)) / 2 / max(1, h)
+        d = ((cx - 0.5) ** 2 + (cy - 0.54) ** 2) ** 0.5
+        return len(c) / (1 + (d / 0.24) ** 2)
+    comps.sort(key=_centre_score, reverse=True)
+    # rodada 9: drop small components far from the main subject
+    # (clutter blob above a sofa read as a sail -> barco; a purple
+    # rectangle beside a truck front widened the box -> carro).
+    # Parts of the subject (wheels, hat, rotor) sit close to or
+    # inside the main box; clutter floats away from it.
+    def _bbox_c(c):
+        xs = [p[0] for p in c]; ys = [p[1] for p in c]
+        return min(xs), min(ys), max(xs) + 1, max(ys) + 1
+    mx0, my0, mx1, my1 = _bbox_c(comps[0])
+    mw0, mh0 = max(1, mx1 - mx0), max(1, my1 - my0)
+    kept = [comps[0]]
+    for c in comps[1:]:
+        cx0, cy0, cx1, cy1 = _bbox_c(c)
+        gap_x = max(mx0 - cx1, cx0 - mx1, 0) / mw0
+        gap_y = max(my0 - cy1, cy0 - my1, 0) / mh0
+        thin_long = (cx1 - cx0 > 0.45 * mw0 and cy1 - cy0 < 0.30 * mh0) or \
+                    (cy1 - cy0 > 0.45 * mh0 and cx1 - cx0 < 0.30 * mw0)
+        if len(c) < 0.08 * len(comps[0]) and not thin_long \
+                and (gap_x > 0.12 or gap_y > 0.12):
+            continue  # far clutter
+        # rodada 13: a big component far from the centred subject
+        # is scenery (building beside the train, picture frame),
+        # not a part of it -- parts of one subject touch or nearly
+        # touch its box. Thin-long pieces overlapping the subject
+        # range (rotor/wing/mast) are exempt.
+        def _cdist(c):
+            xs = [q[0] for q in c]; ys = [q[1] for q in c]
+            cx = (min(xs) + max(xs)) / 2 / max(1, w)
+            cy = (min(ys) + max(ys)) / 2 / max(1, h)
+            return ((cx - 0.5) ** 2 + (cy - 0.54) ** 2) ** 0.5
+        # ...but a part of the subject near the centre (truck cab
+        # beside its chassis) is not scenery just for being apart
+        if not thin_long and (gap_x > 0.24 or gap_y > 0.30) \
+                and _cdist(c) > _cdist(comps[0]) + 0.12:
+            continue
+        # tall scenery tower touching the subject's side (building
+        # merged against the train): rises far above the subject,
+        # much taller than it, and less centred -- a subject part
+        # near the centre (truck cab) fails the distance test
+        if not thin_long and cy0 < my0 - 0.6 * mh0 \
+                and (cy1 - cy0) > 1.3 * mh0 \
+                and _cdist(c) > _cdist(comps[0]) + 0.08:
+            continue
+        kept.append(c)
+    if len(kept) < len(comps):
+        mask = Image.new("L", (w, h), 0)
+        mp = mask.load()
+        for c in kept:
+            for x, y in c:
+                mp[x, y] = 255
+        mask = mask.resize(im.size, Image.NEAREST)
+        from PIL import ImageChops
+        im.putalpha(ImageChops.multiply(alpha, mask))
+        return im
     # thin-but-long extra components are rotor/wing/mast, not clutter:
     # isolating the main subject would amputate them
     def _cb(c):
@@ -82,7 +147,8 @@ def keep_main_subject(im):
             return im
     total = sum(len(c) for c in comps)
     # only isolate when there is a clear main subject + real extras
-    if len(comps[0]) / total > 0.92 or len(comps[1]) / total < 0.04:
+    if len(comps[0]) / total > 0.92 or \
+            max(len(c) for c in comps[1:]) / total < 0.04:
         return im
     mask = Image.new("L", (w, h), 0)
     mp = mask.load()
@@ -153,9 +219,27 @@ class Img:
         self.largura_frontal_frac = None
         self.n_vistas = 1
         comps = find_components(raw)
+        # screenshot chrome: thin bars spanning the full width at the
+        # top/bottom edge (phone UI) are not part of the subject; left
+        # in, they poison the bbox and fake a multi-view sheet
+        bars = [c for c in comps
+                if c["bbox"][0] <= 0.02 * raw.width
+                and c["bbox"][2] >= 0.98 * raw.width
+                and c["bbox"][3] - c["bbox"][1] <= 0.025 * raw.height]
+        if bars and len(bars) < len(comps):
+            alpha = raw.getchannel("A")
+            apx = alpha.load()
+            for c in bars:
+                _m = c["scale"] * 2  # faint alpha edge outside the comp
+                for y in range(max(0, c["bbox"][1] - _m),
+                               min(raw.height, c["bbox"][3] + _m)):
+                    for x in range(raw.width):
+                        apx[x, y] = 0
+            raw.putalpha(alpha)
+            comps = [c for c in comps if c not in bars]
         total = sum(c["area"] for c in comps) or 1
         big = [c for c in comps if c["area"] / total > 0.05]
-        profile = [c for c in big if c["aspect"] > 1.22]
+        profile = [c for c in big if 1.22 < c["aspect"] < 3.4]
         if len(big) >= 3 and profile:
             # multi-view sheet: analyze the largest profile view; a
             # narrow tall view (front/back) gives the real width ratio
@@ -176,9 +260,23 @@ class Img:
         # the box (mostly vertically) and poisons every fraction —
         # this was most of the remaining small-in-clutter misses
         _alpha = self.im.getchannel("A")
-        self.bbox = (_alpha.point(lambda v: 255 if v > 64 else 0).getbbox()
-                     or _alpha.getbbox()
-                     or (0, 0, self.im.width, self.im.height))
+        _faint = _alpha.point(lambda v: 255 if v > 64 else 0).getbbox()
+        _solid = _alpha.point(lambda v: 255 if v > 128 else 0).getbbox()
+        if _faint and _solid:
+            # rodada 13: faint ghost alpha far from the subject
+            # (isnet haze over buildings, UI circles) inflated the
+            # box and poisoned every fraction (truck -> bicicleta,
+            # moto screenshot -> humano) while the solid mask was
+            # perfect. Keep faint extent only near the solid box.
+            _mx = max(8, int(0.05 * (_solid[2] - _solid[0])))
+            _my = max(8, int(0.05 * (_solid[3] - _solid[1])))
+            self.bbox = (max(_faint[0], _solid[0] - _mx),
+                         max(_faint[1], _solid[1] - _my),
+                         min(_faint[2], _solid[2] + _mx),
+                         min(_faint[3], _solid[3] + _my))
+        else:
+            self.bbox = (_faint or _alpha.getbbox()
+                         or (0, 0, self.im.width, self.im.height))
         self.px = self.im.load()
         self.left, self.top, self.right, self.bottom = self.bbox
         self.w = max(1, self.right - self.left)
@@ -247,7 +345,13 @@ def dominant_colors(img, k=4):
     buckets = Counter((r // 32, g // 32, b // 32) for r, g, b in s)
     out = []
     for (br, bg, bb), _ in buckets.most_common(k * 3):
-        center = (br * 32 + 16, bg * 32 + 16, bb * 32 + 16)
+        # rodada 13: median of the actual pixels in the bucket --
+        # the bucket centre quantised every colour by up to
+        # 16/channel (washed/shifted piece colours in hard photos)
+        px = [c for c in s if (c[0] // 32, c[1] // 32, c[2] // 32)
+              == (br, bg, bb)]
+        center = tuple(statistics.median([c[i] for c in px])
+                       for i in range(3))
         if all(sum((center[i] - o[i]) ** 2 for i in range(3)) > 60 ** 2 for o in out):
             out.append(center)
         if len(out) >= k:
@@ -390,7 +494,10 @@ def classify_scored(img):
                           "aviao", "barco", "bicicleta", "robo",
                           "dinossauro", "casa", "arvore", "guitarra",
                           "objeto", "caminhao", "trem", "helicoptero",
-                          "foguete", "sofa", "tenis")}
+                          "foguete", "sofa", "tenis",
+                          # rodada 14: categorias novas
+                          "drone", "navio", "mesa", "luminaria",
+                          "predio", "controle", "celular")}
     why = {t: [] for t in s}
 
     def add(t, pts, motivo):
@@ -413,7 +520,9 @@ def classify_scored(img):
         add("carro", 4, "perfil bem longo com rodas")
     # moto vs carro: open bottom center + sparse top = moto;
     # solid body/cabin filling middle+bottom = carro
-    if a > 1.05 and f["center_bottom"] < 0.25 and f["bottom_density"] < 0.18 and f["mid_width"] > 0.72:
+    # wheel_any required (rodada 10): a striped cat also has an open
+    # bottom between its legs, but no dark wheels
+    if a > 1.05 and wheel_any and f["center_bottom"] < 0.25 and f["bottom_density"] < 0.18 and f["mid_width"] > 0.72:
         add("moto", 3.5, "parte de baixo aberta entre as rodas")
         add("bicicleta", 1.5, "quadro aberto")
     if a > 1.05 and f["mid_density"] > 0.72 and f["center_bottom"] > 0.35 and wheel_any:
@@ -434,6 +543,15 @@ def classify_scored(img):
         add("aviao", 4.0, "asas no meio, corpo fino")
     if a > 1.9 and not wheels_both and f["mid_width"] > 0.8:
         add("aviao", 3.0, "bem largo, sem rodas grandes")
+    # aviao de perfil/3-4 com asa baixa (rodada 13): very long,
+    # bright fuselage, tail fin narrow on top, wing sweeping wide
+    # at the bottom, no dark wheels, no skin. A long animal has
+    # skin-tone fur and a narrow bottom (legs); barco is taller.
+    if a > 1.75 and not wheel_any and f["top_width"] < 0.25 \
+            and f["bottom_width"] > 0.55 and f["skin_torso"] < 0.10 \
+            and 0.35 < f["overall"] < 0.65 \
+            and (f["headlight_pair"] > 0.35 or f["sole_light"] > 0.30):
+        add("aviao", 7.0, "fuselagem clara longa, asa larga embaixo, sem rodas")
     # barco: sail/mast sparse top, solid hull bottom, mid aspect
     if f["top_density"] < 0.28 and f["bottom_density"] > 0.35 \
             and f["center_bottom"] > 0.5 and a < 1.6:
@@ -500,11 +618,23 @@ def classify_scored(img):
     # caminhao/onibus: tall flat-topped box on wheels, denser and
     # higher than a car; window row = bus
     strong_wheels = f["wheel_l"] > 0.45 and f["wheel_r"] > 0.45
+    # rodada 9: long uniform window row = trem, not caminhao/onibus
+    # rodada 13: a clean small train (roof stripe in frame, so
+    # top_density high) still differs from a bus by its small
+    # wheels -- bus wheels fill the bottom corners, train bogie
+    # wheels do not
+    trem_row = (f["win_trans"] >= 12 and f["neck_width"] > 0.90
+                and f["window_dark"] > 0.30 and strong_wheels
+                and a > 0.95 and (f["top_density"] < 0.55 or a > 1.9
+                                  or (a > 1.6 and f["top_density"] < 0.90
+                                      and max(f["wheel_l"], f["wheel_r"]) < 0.65)))
     if a > 1.02 and strong_wheels and f["mid_density"] > 0.78 \
-            and f["top_density"] > 0.24 and f["top_width"] > 0.55:
+            and f["top_density"] > 0.24 and f["top_width"] > 0.55 \
+            and not trem_row:
         add("caminhao", 10.0, "caixa alta e longa sobre rodas")
     if a > 1.02 and strong_wheels and f["overall"] > 0.72 \
-            and f["neck_width"] > 0.8 and f["window_dark"] > 0.15:
+            and f["neck_width"] > 0.8 and f["window_dark"] > 0.15 \
+            and not trem_row:
         add("caminhao", 4.0, "corpo alto com janelas preenchendo o quadro")
     if a > 1.02 and abs(f["top_left"] - f["top_right"]) > 0.35 \
             and f["top_width"] > 0.55 and strong_wheels:
@@ -513,6 +643,14 @@ def classify_scored(img):
             and f["neck_width"] > 0.75:
         add("caminhao", 3.0, "fileira de janelas")
         add("trem", 3.0, "fileira de janelas")
+    # rodada 9 trem vs onibus/carro: a uniform wagon with a long
+    # window row (trans>=12), neck as wide as the body and either
+    # sparse roof gear (pantograph, top_density low) or a very long
+    # profile is a train even in 3/4 (a~1.06) or small in clutter
+    # (roof stripe cropped, top_density=1). Bus: roof solid AND
+    # aspect ~1.5. Car: neck narrows at the cabin.
+    if trem_row:
+        add("trem", 12.0, "vagão uniforme, fileira longa de janelas")
     # trem: uniform long wagon (neck as wide as body), strong wheels,
     # sparse roof gear; a car cabin narrows the neck, a bus roof is
     # dense, a sofa has no real wheels/window row
@@ -525,11 +663,12 @@ def classify_scored(img):
         add("trem", 4.0, "vagão longo e sólido")
     # helicoptero: thin rotor line wider than the body near the top,
     # dense cabin in the middle, nothing at the bottom (skids)
-    if f["rotor_w"] > 0.82 and f["rotor_d"] < 0.38 and a > 1.0 \
+    # rotor_d floor (rodada 10): a cat's ears + tail tip make a wide
+    # top row too, but far sparser than a real rotor line (0.04 vs
+    # 0.25+ in the helicopter cases)
+    if f["rotor_w"] > 0.82 and 0.10 < f["rotor_d"] < 0.38 and a > 1.0 \
             and f["mid_density"] > 0.5 and f["bottom_density"] < 0.45 \
-            and not strong_wheels \
-            and not (max(f["wheel_l"], f["wheel_r"]) > 0.8
-                     and f["center_bottom"] < 0.12):
+            and not strong_wheels:
         add("helicoptero", 9.0, "rotor fino e largo no topo, cabine no meio")
     if f["rotor_w"] > 0.9 and f["top_density"] < 0.25 and a > 1.1 \
             and not strong_wheels:
@@ -538,13 +677,15 @@ def classify_scored(img):
     # symmetric; guitar has a thin neck + round bottom instead
     if a < 0.85 and f["w_top"] < 0.22 and f["w_top"] < f["w_upper"] * 0.55 \
             and f["w_upper"] > 0.30 and f["symmetry"] > 0.80 \
-            and 0.32 < f["overall"] < 0.55 and f["bottom_density"] < 0.28 \
+            and 0.32 < f["overall"] < 0.55 and f["bottom_density"] < 0.45 \
             and f["green"] < 0.10:
+        # bottom_density up to 0.45: flame+fins fill the base when
+        # small in clutter (was <0.28, foguete virava humano)
         add("foguete", 9.0, "bico pontudo alargando pra baixo, simétrico")
     if a < 0.8 and f["w_lower"] > f["w_upper"] * 1.15 \
             and 0.30 < f["neck_width"] < 0.60 and f["symmetry"] > 0.8 \
             and f["w_top"] < 0.30 and f["overall"] < 0.60 \
-            and f["bottom_density"] < 0.35:
+            and f["bottom_density"] < 0.45:
         add("foguete", 3.0, "aletas alargando a base")
     # sofa: wide dense back+seat block, arms, short legs, no wheels
     if a > 1.02 and f["overall"] > 0.62 and f["top_density"] > 0.55 \
@@ -567,7 +708,9 @@ def classify_scored(img):
             and f["mid_density"] > 0.7 and f["window_dark"] > 0.12 \
             and f["neck_width"] < 0.80:
         add("carro", 6.0, "frente simétrica com para-brisa e duas rodas")
-    if f["headlight_pair"] > 0.10 and wheels_both and 0.75 < a < 1.35:
+    if f["headlight_pair"] > 0.10 and wheels_both and 0.75 < a < 1.35 \
+            and f["neck_width"] < 0.85 and f["win_trans"] < 10:
+        # bright wagon flanks are not headlights (trem 3/4, rodada 9)
         add("carro", 3.5, "par de faróis")
         add("caminhao", 2.0, "par de faróis")
     if f["symmetry"] > 0.6 and 0.7 < a < 1.2 and f["overall"] > 0.55 \
@@ -582,6 +725,26 @@ def classify_scored(img):
     if a > 1.7 and f["overall"] < 0.42 and f["mid_width"] > 0.85 \
             and f["bottom_width"] < 0.4:
         add("aviao", 6.0, "asas atravessando o meio, fuselagem no centro")
+    # aviao de frente com asa pálida (rodada 9): wings survive only
+    # as outline, leaving a very sparse pointed fuselage column —
+    # overall<0.26, needle top, thin neck, empty top/bottom, no
+    # skin. Humano has a wide head/shoulders and skin; foguete is
+    # denser with wide fins; guitarra/barco have a solid base.
+    if 0.5 < a < 1.0 and f["overall"] < 0.26 and f["w_top"] < 0.10 \
+            and f["neck_width"] < 0.28 and f["top_density"] < 0.18 \
+            and f["bottom_density"] < 0.18 and f["skin_face"] < 0.05 \
+            and 0.25 < f["mid_width"] < 0.55 and f["bottom_width"] < 0.30:
+        add("aviao", 9.0, "fuselagem fina de frente, asa pálida")
+    # aviao de frente so fuselagem (rodada 13): pale wings vanish
+    # against buildings/sky, leaving a narrow symmetric column --
+    # pointed tail tip on top, wide fuselage middle, dark cockpit,
+    # small gear at the bottom. Foguete/guitarra/robo are wider
+    # (a>0.5), humano has skin and a head-width top.
+    if a < 0.42 and f["symmetry"] > 0.80 and f["w_top"] < 0.18 \
+            and f["w_upper"] > 0.45 and f["overall"] > 0.38 \
+            and f["bottom_width"] < 0.45 and f["skin_face"] < 0.05 \
+            and f["window_dark"] > 0.08:
+        add("aviao", 14.0, "fuselagem estreita de frente, cockpit escuro")
     # animal de frente: symmetric head+body, ears, no skin/wheels,
     # denser than a person silhouette
     if f["symmetry"] > 0.6 and 0.45 < a < 1.0 and f["overall"] > 0.5 \
@@ -599,9 +762,124 @@ def classify_scored(img):
     if a > 1.55 and strong_wheels and f["mid_density"] > 0.65 \
             and f["center_bottom"] < 0.15 and f["top_density"] < 0.22:
         add("moto", 3.5, "carenagem/motor sólido, entre-eixos longo")
+    # moto 3/4 fechado (foto real, rodada 8): aspecto encurtado pela
+    # perspectiva, uma roda grande dominante, centro inferior aberto,
+    # massa do tanque/motor no meio e topo esparso (guidão/retrovisor).
+    # Humano tem pele/roda fraca, cadeira tem encosto denso no topo.
+    if 0.70 < a < 1.25 and max(f["wheel_l"], f["wheel_r"]) > 0.55 \
+            and f["center_bottom"] < 0.18 and f["mid_density"] > 0.55 \
+            and f["top_density"] < 0.32 and f["skin_face"] < 0.05:
+        add("moto", 6.0, "moto 3/4: roda grande, centro aberto, tanque no meio")
+    # moto de perfil/3-4 sem cabine: topo quase vazio e pescoço fino
+    # entre guidão e banco (carro tem cabine preenchendo o topo)
+    if a > 1.0 and wheels_both and f["top_density"] < 0.12 \
+            and f["neck_width"] < 0.30 and f["mid_width"] > 0.80:
+        add("moto", 6.0, "sem cabine: topo vazio, guidão e banco baixos")
     if f["leg_cols"] >= 4 and abs(f["top_left"] - f["top_right"]) > 0.28 \
             and f["overall"] < 0.5 and a > 0.75 and f["rotor_w"] < 0.8:
         add("animal", 6.0, "quatro patas longas e cabeça alta de um lado")
+    # ---- rodada 10: profile car / front robot / profile bird ----
+    # profile car (photo or drawing): two dark wheels, body+cabin
+    # filling the middle band almost solidly (mid>0.88; moto max
+    # 0.81, bicicleta one dark corner only) and a dark glass band.
+    # Truck/bus keep their higher box gates; neck<0.85 keeps the
+    # uniform wagon (trem) out.
+    if 1.3 < a < 2.6 and wheels_both and f["mid_density"] > 0.88 \
+            and f["overall"] > 0.47 and f["window_dark"] > 0.20 \
+            and f["neck_width"] < 0.85:
+        add("carro", 8.0, "perfil sólido com cabine de vidro e duas rodas")
+    # front robot, tall-thin or short-wide: symmetric, no skin, two
+    # bright eyes, solid legs/feet in the center bottom. Foguete has
+    # an empty center bottom (fins), carro de frente is wider
+    # (a>1.0), moto de frente is sparser, animal de frente has skin.
+    if a < 0.95 and f["symmetry"] > 0.80 and f["skin_face"] < 0.05 \
+            and f["overall"] > 0.42 and f["center_bottom"] > 0.50 \
+            and f["headlight_pair"] > 0.25:
+        add("robo", 11.0, "frente simétrica, olhos brilhantes, pernas sólidas")
+    # profile bird: asymmetric (beak/tail), head+body mass on top,
+    # thin legs + tail as 3+ bottom columns, no skin face. A person
+    # is symmetric with 1 leg column in these features.
+    if 0.7 < a < 1.15 and f["symmetry"] < 0.45 and f["skin_face"] < 0.05 \
+            and f["leg_cols"] >= 3 and 0.35 < f["mid_density"] < 0.62 \
+            and f["top_density"] > 0.28 and not wheels_both:
+        add("animal", 5.0, "ave de perfil: cabeça/corpo em cima, pernas finas")
+    # ---- rodada 14: categorias novas (gates conservadores, varios
+    # sinais ao mesmo tempo; medidos contra as 20 categorias atuais
+    # para nao roubar caso existente) ----
+    # drone: 4 rotores largos no topo, corpo estreito no meio,
+    # pernas/camera vazadas embaixo. Helicoptero tem cabine densa
+    # no meio (mid 0.60-0.67 medido) e centro inferior cheio.
+    # Rodada 15: drone fotografico/3-4 mid=0.524 perdia por 0.004
+    if a > 1.20 and f["rotor_w"] > 0.88 and f["top_width"] > 0.80 \
+            and f["overall"] < 0.40 and f["mid_density"] < 0.56 \
+            and f["bottom_density"] < 0.24 and f["center_bottom"] < 0.45 \
+            and f["symmetry"] > 0.60 and f["w_upper"] < 0.65 \
+            and f["skin_face"] < 0.05:
+        add("drone", 13.0, "rotores largos no topo, corpo estreito, pernas vazadas")
+    # navio: casco longo e solido preenchendo a base, superestrutura/
+    # conteineres esparsos em cima, sem rodas de verdade. Tenis tem
+    # sola clara e topo mais denso; caminhao/trem tem topo largo e
+    # base vazada entre rodas.
+    if a > 1.30 and f["bottom_density"] > 0.60 \
+            and f["center_bottom"] > 0.75 and f["top_density"] < 0.34 \
+            and 0.50 < f["mid_density"] < 0.90 \
+            and f["sole_light"] < 0.16 and f["skin_face"] < 0.05 \
+            and (abs(f["top_left"] - f["top_right"]) > 0.16
+                 or f["win_trans"] >= 14):
+        add("navio", 13.0, "casco longo solido na base, superestrutura em cima")
+    # mesa: tampo largo em cima, meio quase vazio, pernas nos lados.
+    # Sofa/cadeira tem meio denso; drone tem rotores e meio mais cheio.
+    if a > 1.05 and f["mid_density"] < 0.32 and f["overall"] < 0.48 \
+            and f["symmetry"] > 0.75 and f["center_bottom"] < 0.35 \
+            and f["neck_width"] > 0.65 and f["bottom_density"] < 0.28 \
+            and f["top_density"] > 0.35:
+        add("mesa", 13.0, "tampo largo, meio vazio, pernas nos lados")
+    # luminaria: cupula larga e densa no topo, haste fina no meio,
+    # base estreita embaixo, simetrica, sem verde (arvore tem copa
+    # verde e meio mais denso; casa tem meio solido).
+    # rodada 15: cupula amarela sombreada le como pele
+    # (skin_face 0.95) e o 3/4 baixa a simetria pra 0.79; humano
+    # tem top_density 0.34, nao alcanca o gate da cupula
+    if a < 0.98 and f["top_density"] > 0.60 and f["mid_density"] < 0.40 \
+            and f["w_lower"] < 0.26 and f["symmetry"] > 0.75 \
+            and f["green"] < 0.08 and f["top_width"] > 0.50:
+        add("luminaria", 13.0, "cupula larga no topo, haste fina, base estreita")
+    # predio: bloco alto e denso de ponta a ponta com grade de
+    # janelas (transicoes repetidas). Casa tem telhado estreito e
+    # meio menos denso; celular e mais estreito e sem grade.
+    if 0.40 < a < 0.92 and f["overall"] > 0.76 \
+            and f["top_width"] > 0.68 and f["bottom_density"] > 0.65 \
+            and f["win_trans"] >= 5 and f["symmetry"] > 0.75 \
+            and f["skin_face"] < 0.05:
+        add("predio", 13.0, "bloco alto denso com grade de janelas")
+    # controle (gamepad): corpo largo e denso em cima, dois grips
+    # descendo nos lados com o centro inferior vazio, simetrico.
+    # Sofa/onibus tem centro inferior cheio; mesa tem meio vazio.
+    if a > 1.15 and f["center_bottom"] < 0.14 and f["symmetry"] > 0.82 \
+            and f["top_density"] > 0.58 and f["mid_density"] > 0.55 \
+            and 0.16 < f["bottom_density"] < 0.52 and f["leg_cols"] >= 2 \
+            and f["overall"] > 0.48 and f["skin_face"] < 0.05:
+        add("controle", 13.0, "corpo largo, dois grips, centro inferior vazio")
+    # controle escuro em fundo escuro com sombra (rodada 15): o
+    # vao entre os grips enche de sombra/chao e o bloco vira
+    # solido -- simetrico, denso de ponta a ponta, corpo escuro
+    # (window_dark alto), sem fileira de janelas. Sofa tem base
+    # vazada e tecido claro; onibus tem janelas e base vazada.
+    if 1.15 < a < 1.65 and f["symmetry"] > 0.88 \
+            and f["overall"] > 0.78 and f["bottom_density"] > 0.55 \
+            and f["center_bottom"] > 0.55 and f["win_trans"] <= 3 \
+            and f["top_density"] > 0.75 and f["window_dark"] > 0.65 \
+            and f["skin_face"] < 0.05:
+        add("controle", 15.0, "bloco escuro simetrico, grips fundidos na sombra")
+    # celular: retangulo alto, fino e solido de ponta a ponta, sem
+    # grade de janelas. Predio tem grade; objeto e menos denso e
+    # mais largo; guitarra tem pescoco fino (neck baixo).
+    # rodada 15: icones/sol na tela leem como pele (0.15)
+    if a < 0.65 and f["overall"] > 0.80 and f["top_width"] > 0.72 \
+            and f["neck_width"] > 0.72 and f["bottom_density"] > 0.65 \
+            and f["win_trans"] <= 4 and f["symmetry"] > 0.80 \
+            and f["skin_face"] < 0.20:
+        add("celular", 13.0, "retangulo alto fino e solido, tela de ponta a ponta")
     # objeto: dense blob that fits nothing else
     if f["overall"] > 0.55 and a < 1.15:
         add("objeto", 2.0, "forma densa sem traço de categoria")
@@ -640,14 +918,34 @@ def _sat(c):
     return max(c) - min(c)
 
 
-def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback):
+def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback,
+                 bright=False):
     s = [col[y][x] for y in range(int(y0 * ny), int(y1 * ny))
          for x in range(int(x0 * nx), int(x1 * nx))
          if col[y][x] and pred(col[y][x])]
     if len(s) < 8:
         return fallback
-    _b = Counter((r // 32, g // 32, b // 32) for r, g, b in s).most_common(1)[0][0]
-    return lin([c * 32 + 16 for c in _b])
+    buckets = Counter((r // 32, g // 32, b // 32) for r, g, b in s)
+    if bright:
+        # painted pieces: the shaded side of the tank outnumbers the
+        # lit side in a 3/4 photo and the dominant bucket comes out
+        # near-black (red Titan -> black bike, rodada 8); weight
+        # buckets by brightness so the lit paint color wins.
+        # rodada 13: also reward saturation -- in a polluted/shadowed
+        # photo the grey-blue shadow/background bucket can outnumber
+        # the paint (red cab -> blue-grey, green frame -> lilac);
+        # real paint keeps its hue in shadow, grey does not.
+        def _w(kv):
+            (br, bg, bb), n = kv
+            lum = (br * 32 + bg * 32 + bb * 32) / 3 / 255
+            sat = (max(br, bg, bb) - min(br, bg, bb)) * 32 / 255
+            return n * (0.10 + lum ** 2.2) * (0.55 + 0.9 * sat)
+        _b = max(buckets.items(), key=_w)[0]
+    else:
+        _b = buckets.most_common(1)[0][0]
+    # rodada 13: median of the bucket's real pixels, not its centre
+    px = [c for c in s if (c[0] // 32, c[1] // 32, c[2] // 32) == _b]
+    return lin([statistics.median([c[i] for c in px]) for i in range(3)])
 
 
 def _blob(col, nx, ny, x0, x1, y0, y1, pred):
@@ -713,11 +1011,13 @@ def _subtype(tipo, m, det, fg, nx, ny):
         # profile instead of giving up entirely
         if cx0>0.40 and cx1<0.90 and tras>0.36: return "picape"
         if teto>0.13 and capo>0.46 and (cx1-cx0)<0.44 and cx0>0.15: return "esportivo"
-        if teto<0.07 and (cx1-cx0)>0.50 and tras<0.30 and cx0>0.12 and cx1<0.90: return "suv"
+        if teto<0.07 and (cx1-cx0)>0.50 and tras<0.30 and cx0>0.05 and cx1<0.90 and capo<0.34: return "suv"
         if a<1.65: return "seda"
         if cx0>0.38 and tras>0.33 and a>1.5: return "picape"
         if a>2.25 and teto>0.09: return "esportivo"
         if a<1.78 and teto<0.09 and (cx1-cx0)>0.46: return "suv"
+        # long low profile, cabin set back, hood+trunk both low
+        if a>1.9 and (cx1-cx0)<0.52 and capo>0.34 and cx0>0.26: return "esportivo"
         if cx0<0.22 and tras<0.32: return "hatch"
         return "seda"
     if tipo=="caminhao":
@@ -751,17 +1051,31 @@ def _subtype(tipo, m, det, fg, nx, ny):
         # trail/adventure: high seat+bar, beak/high fender or tall
         # screen, high exhaust or bigger front wheel, partial fairing
         if seat<=0.405 and bar<=seat-0.09 \
-                and (det.get("bico_frac",0)>=0.36
-                     or det.get("paralama_alto_frac",0)>=0.16
-                     or det.get("bolha_frac",0)>=0.20) \
+                and (det.get("bico_frac",0)>=0.30
+                     or det.get("bolha_frac",0)>=0.20
+                     or (det.get("paralama_alto_frac",0)>=0.16 and raio)) \
                 and (esc_alto or m.get("roda_frente_tras",1.0)>=1.07
                      or raio) and fairing<=0.72:
             return "trail"
-        # esportiva: full fairing mass + trapezoidal light, low bar
+        # custom/cruiser by proportions: big tall tank, smallish
+        # wheels, low exhaust, no bubble/full fairing (seat/bar
+        # heights alone are unreliable when mirrors/reflection poison
+        # the dense-top scan, rodada 8)
+        _tank=m.get("tanque") or {}
+        if _tank.get("h",0)>=0.34 and _tank.get("w",0)>=0.29 \
+                and wheel<=0.29 and not esc_alto \
+                and det.get("bolha_frac",0)<0.12 and fairing<=0.80 \
+                and det.get("vao_central_frac",0)<0.30:
+            return "custom"
+        # esportiva: full fairing mass + bubble, low bar; in a
+        # foreshortened 3/4 the fairing fraction inflates, so there
+        # the dark bubble is mandatory (street 3/4 is not esportiva)
         if fairing>0.52 and det.get("carenagem_baixa_frac",0)>0.50 \
                 and 0.30<=seat<=0.41 \
+                and m.get("banco_guidao_dy",0.2)>=-0.03 \
                 and (det.get("bolha_frac",0)>=0.30
-                     or m.get("banco_guidao_dy",0.2)<=0.16):
+                     or (a>=1.35 and det.get("bolha_frac",0)>=0.12
+                         and m.get("banco_guidao_dy",0.2)<=0.16)):
             return "esportiva"
         # custom/cruiser: low seat, high/wide bar, low exhaust,
         # exposed engine, no full fairing
@@ -787,6 +1101,8 @@ def _subtype(tipo, m, det, fg, nx, ny):
             return "peixe"
         head_w=(m.get("cabeca") or {}).get("w",0.34)
         if a>1.38 and head_w<0.27 and dens(0.15,0.45,0.0,0.22)>0.20: return "felino"
+        # striped coat + ear/tail mass up high (rodada 10)
+        if a>1.25 and det.get("padrao")=="listras_v" and det.get("orelha_frac",0)>0.06: return "felino"
         return "cao"
     if tipo=="casa":
         return "sobrado" if a<0.82 else "terrea"
@@ -799,6 +1115,26 @@ def _subtype(tipo, m, det, fg, nx, ny):
         return "lancha" if a>1.35 else "veleiro"
     if tipo=="objeto":
         return "largo" if a>1.15 else ("alto" if a<0.75 else "redondo")
+    if tipo=="guitarra":
+        # violao: boca escura redonda no centro do corpo; eletrica:
+        # corpo solido sem boca, captadores escuros na parte baixa
+        # (rodada 14; boca_frac/captador_frac medidos em measure())
+        # rodada 15: eletrica sombreada escurece o centro do corpo
+        # e le como boca (0.87), mas captadores+ponte cobrem a
+        # faixa baixa quase toda (0.97; violao max 0.73 medido)
+        if det.get("captador_frac",0)>0.85: return "eletrica"
+        if det.get("boca_frac",0)>0.30: return "violao"
+        if det.get("boca_frac",1)<0.14 and det.get("captador_frac",0)>0.10:
+            return "eletrica"
+        return "violao"
+    if tipo=="navio":
+        return "cargueiro" if det.get("conteiner_frac",0)>0.12 else "navio"
+    if tipo=="mesa":
+        return "redonda" if a<1.15 else "retangular"
+    if tipo=="luminaria":
+        return "chao" if a<0.55 else "mesa"
+    if tipo=="celular":
+        return "celular"
     return "padrao"
 
 
@@ -898,17 +1234,30 @@ def measure(img, tipo, dom):
         # heights (y frac from top; smaller = higher). Dense-top scan:
         # first row where the region is solid, so mirror heads/stalks
         # and background specks do not set the bar/seat height.
+        def _row_dens(gy, x0, x1):
+            cells = fg[gy][int(x0 * nx):int(x1 * nx)]
+            return sum(cells) / len(cells) if cells else 0.0
         def top_dense(x0, x1, thresh):
-            for gy in range(ny):
-                cells = fg[gy][int(x0 * nx):int(x1 * nx)]
-                if cells and sum(cells) / len(cells) > thresh:
+            # sustained density over ~4 rows: a mirror head, stalk or
+            # screenshot line is dense for 1-2 rows only and must not
+            # set the seat height (banco_y=0 bug, rodada 8)
+            for gy in range(int(0.03 * ny), ny - 4):
+                if sum(_row_dens(gy + k, x0, x1)
+                       for k in range(4)) / 4 > thresh:
                     return round(gy / ny, 3)
             return top_med(x0, x1, 0.25)
         def bar_dense(x0, x1):
-            for gy in range(int(0.06 * ny), int(0.45 * ny)):
-                cells = [col[gy][gx] for gx in range(int(x0 * nx),
-                         int(x1 * nx)) if col[gy][gx]]
-                if cells and frac(cells, dark) > 0.34:
+            # handlebar row: dark AND reasonably filled, sustained;
+            # mirror heads above it are dark but sparse
+            for gy in range(int(0.06 * ny), int(0.45 * ny) - 3):
+                ok = 0
+                for k in range(3):
+                    cells = [col[gy + k][gx] for gx in range(
+                        int(x0 * nx), int(x1 * nx)) if col[gy + k][gx]]
+                    if cells and frac(cells, dark) > 0.34 \
+                            and _row_dens(gy + k, x0, x1) > 0.16:
+                        ok += 1
+                if ok >= 2:
                     return round(gy / ny, 3)
             return top_dense(x0, x1, 0.30)
         if front_right:
@@ -928,14 +1277,18 @@ def measure(img, tipo, dom):
         if farol:
             farol["cx"] = fx(farol["cx"])
             m["farol"] = farol
-            det["farol_forma"] = "redondo" if 0.65 < farol["w"] / max(farol["h"], 0.01) < 1.45 \
-                else "trapezoidal"
+            # round only reads round from front/3-4; in profile a
+            # teardrop mask lens also blobs round but is trapezoidal
+            det["farol_forma"] = "redondo" if (
+                0.65 < farol["w"] / max(farol["h"], 0.01) < 1.45
+                and farol["w"] < 0.16
+                and img.w / img.h < 1.30) else "trapezoidal"
         esc = _blob(col, nx, ny, 0.05, 0.44, 0.30, 0.95, light_gray) if front_right \
             else _blob(col, nx, ny, 0.56, 0.95, 0.30, 0.95, light_gray)
         if esc:
             esc["cx"] = fx(esc["cx"])
             m["escapamento"] = esc
-            det["escapamento_alto"] = bool(esc["cy"] < 0.62)
+            det["escapamento_alto"] = bool(esc["cy"] < 0.55)
         det["guidao_alto"] = bool(m["guidao_y"] < m["banco_y"] - 0.16)
         # top box / luggage: solid blob behind/above the seat rear
         rear = (0.0, 0.20) if front_right else (0.80, 1.0)
@@ -944,7 +1297,10 @@ def measure(img, tipo, dom):
                           if fg[y][x])
         bau_area = max(1, int((rear[1] - rear[0]) * nx) *
                        max(1, int((m["banco_y"] - 0.16) * ny)))
-        det["bau"] = bool(bau_density / bau_area > 0.35)
+        # a top box only reads in profile-ish views; from the front
+        # the mirrors/bar fake the same density (giant box, rodada 8)
+        det["bau"] = bool(bau_density / bau_area > 0.35
+                          and img.w / img.h > 1.15)
         # mirror shape: topmost front blob aspect
         mir = _blob(col, nx, ny, 0.6, 1.0, 0.0, 0.22, dark) if front_right \
             else _blob(col, nx, ny, 0.0, 0.4, 0.0, 0.22, dark)
@@ -1000,9 +1356,9 @@ def measure(img, tipo, dom):
         s = 1 if front_right else -1
         def X(a, b):
             return (a, b) if front_right else (1 - b, 1 - a)
-        pecas["tanque"] = _piece_color(col, nx, ny, *X(0.42, 0.70), 0.22, 0.48, saturated, dom[0])
+        pecas["tanque"] = _piece_color(col, nx, ny, *X(0.42, 0.70), 0.22, 0.48, saturated, dom[0], bright=True)
         pecas["banco"] = _piece_color(col, nx, ny, *X(0.14, 0.42), 0.24, 0.45, dark, dom[1])
-        pecas["paralama"] = _piece_color(col, nx, ny, *X(0.68, 0.95), 0.42, 0.62, saturated, pecas["tanque"])
+        pecas["paralama"] = _piece_color(col, nx, ny, *X(0.68, 0.95), 0.42, 0.62, saturated, pecas["tanque"], bright=True)
         pecas["rodas"] = _piece_color(col, nx, ny, 0.0, 1.0, 0.75, 1.0, dark, dom[1])
         pecas["escapamento"] = _piece_color(col, nx, ny, *X(0.08, 0.52), 0.60, 0.92, light_gray, dom[3])
         pecas["motor"] = _piece_color(col, nx, ny, *X(0.38, 0.66), 0.55, 0.85, light_gray, dom[2])
@@ -1027,7 +1383,7 @@ def measure(img, tipo, dom):
         # front fairing/shroud, rear side cover, rim, graphic paint
         pecas["carenagem"] = _piece_color(col, nx, ny, *X(0.58, 0.88),
                                           0.30, 0.62, saturated,
-                                          pecas["tanque"])
+                                          pecas["tanque"], bright=True)
         pecas["tampa"] = _piece_color(
             col, nx, ny, *X(0.16, 0.44), 0.42, 0.66,
             lambda c: dark(c) or saturated(c), dom[1])
@@ -1036,27 +1392,84 @@ def measure(img, tipo, dom):
         if det.get("grafismo_presente"):
             pecas["grafismo"] = _piece_color(
                 col, nx, ny, *X(0.30, 0.80), 0.26, 0.62, light_gray,
-                pecas["faixa"])
+                pecas["faixa"], bright=True)
 
     elif tipo == "carro":
+        # front side (rodada 10): bright headlight blob at one end +
+        # red tail light at the other; normalize front to +X (right)
+        # so a car facing left does not build mirrored (cabin/hood
+        # swapped). Conservative: only flip on a clear score win.
+        def _end_frac(x0, x1, pred):
+            cells = [col[y][x] for y in range(int(0.30 * ny), int(0.68 * ny))
+                     for x in range(int(x0 * nx), int(x1 * nx)) if col[y][x]]
+            return frac(cells, pred)
+        _red = lambda c: c[0] > 110 and c[0] > c[1] + 50
+        _score_r = _end_frac(0.84, 1.0, bright) + _end_frac(0.0, 0.16, _red)
+        _score_l = _end_frac(0.0, 0.16, bright) + _end_frac(0.84, 1.0, _red)
+        front_right = not (_score_l > _score_r + 0.08)
+        m["frente_direita"] = bool(front_right)
+        def X(a, b):
+            return (a, b) if front_right else (1 - b, 1 - a)
         # cabin = x-range where the roofline is high; hood = front top
-        roof = [gx / nx for gx in range(nx) if top[gx] < 0.30]
+        # cabin = longest contiguous run of high roofline columns
+        # (rodada 10): a rear wing / mirror is a separate short run
+        # and must not stretch the cabin to the tail
+        _runs, _cur = [], []
+        for gx in range(nx):
+            if top[gx] < 0.30:
+                _cur.append(gx)
+            elif _cur:
+                _runs.append(_cur); _cur = []
+        if _cur:
+            _runs.append(_cur)
+        roof = max(_runs, key=len) if _runs else []
         if roof:
-            m["cabine_x0"] = round(min(roof), 3)
-            m["cabine_x1"] = round(max(roof), 3)
+            cx0, cx1 = roof[0] / nx, roof[-1] / nx
+            if not front_right:
+                cx0, cx1 = 1 - cx1, 1 - cx0
+            m["cabine_x0"] = round(cx0, 3)
+            m["cabine_x1"] = round(cx1, 3)
             m["teto_y"] = round(min(top), 3)
-        m["capo_y"] = top_med(0.78, 0.97, 0.4)
-        m["traseira_y"] = top_med(0.03, 0.22, 0.4)
-        pecas["carroceria"] = _piece_color(col, nx, ny, 0.15, 0.9, 0.42, 0.68, saturated, dom[0])
-        pecas["teto"] = _piece_color(col, nx, ny, 0.3, 0.7, 0.02, 0.22, saturated, pecas["carroceria"])
+        if front_right:
+            m["capo_y"] = top_med(0.78, 0.97, 0.4)
+            m["traseira_y"] = top_med(0.03, 0.22, 0.4)
+        else:
+            m["capo_y"] = top_med(0.03, 0.22, 0.4)
+            m["traseira_y"] = top_med(0.78, 0.97, 0.4)
+            if "roda_esq" in m and "roda_dir" in m:
+                m["roda_esq"], m["roda_dir"] = m["roda_dir"], m["roda_esq"]
+                for r in (m["roda_esq"], m["roda_dir"]):
+                    r["cx"] = round(1 - r["cx"], 3)
+        # headlight shape + grille presence at the front end
+        _fx0, _fx1 = X(0.82, 1.0)
+        _farol = _blob(col, nx, ny, _fx0, _fx1, 0.32, 0.66, bright)
+        if _farol:
+            m["farol"] = _farol
+            det["farol_forma"] = ("alongado" if _farol["w"] > _farol["h"] * 1.35
+                                  else "redondo" if _farol["w"] < _farol["h"] * 1.2
+                                  else "trapezoidal")
+        _grade_cells = [col[y][x] for y in range(int(0.52 * ny), int(0.85 * ny))
+                        for x in range(int(_fx0 * nx), int(_fx1 * nx)) if col[y][x]]
+        det["grade_frac"] = round(frac(_grade_cells, dark), 3)
+        det["grade_presente"] = bool(det["grade_frac"] > 0.18)
+        pecas["carroceria"] = _piece_color(col, nx, ny, 0.15, 0.9, 0.42, 0.68, saturated, dom[0], bright=True)
+        _tx0, _tx1 = X(0.3, 0.7)
+        pecas["teto"] = _piece_color(col, nx, ny, _tx0, _tx1, 0.02, 0.22, saturated, pecas["carroceria"], bright=True)
         pecas["vidro"] = _piece_color(col, nx, ny, 0.28, 0.72, 0.16, 0.40,
                                       lambda c: luminance(c) < 110, [0.02, 0.05, 0.09])
         pecas["rodas"] = _piece_color(col, nx, ny, 0.0, 1.0, 0.72, 1.0, dark, dom[1])
-        pecas["farol"] = _piece_color(col, nx, ny, 0.85, 1.0, 0.38, 0.62, bright, [0.9, 0.9, 0.9])
-        pecas["parachoque"] = _piece_color(col, nx, ny, 0.8, 1.0, 0.68, 0.92, dark, dom[1])
-        pecas["lanterna"] = _piece_color(col, nx, ny, 0.0, 0.15, 0.38, 0.62,
-                                         lambda c: c[0] > 110 and c[0] > c[1] + 50,
-                                         [0.55, 0.02, 0.02])
+        # rim color: light metal in the wheel band (silver vs black
+        # wheels are a signature difference the builder now follows)
+        pecas["aro"] = _piece_color(col, nx, ny, 0.0, 1.0, 0.66, 0.97,
+                                    light_gray, pecas["rodas"])
+        _hx0, _hx1 = X(0.85, 1.0)
+        pecas["farol"] = _piece_color(col, nx, ny, _hx0, _hx1, 0.38, 0.62, bright, [0.9, 0.9, 0.9])
+        _px0, _px1 = X(0.8, 1.0)
+        pecas["parachoque"] = _piece_color(col, nx, ny, _px0, _px1, 0.68, 0.92, dark, dom[1])
+        pecas["grade"] = _piece_color(col, nx, ny, _hx0, _hx1, 0.52, 0.85, dark, dom[1])
+        _lx0, _lx1 = X(0.0, 0.15)
+        pecas["lanterna"] = _piece_color(col, nx, ny, _lx0, _lx1, 0.38, 0.62,
+                                         _red, [0.55, 0.02, 0.02])
 
     elif tipo == "humano":
         # head height: rows until width jumps (shoulders) below the head
@@ -1079,23 +1492,190 @@ def measure(img, tipo, dom):
                 break
         m["perna_inicio_frac"] = round(split, 3)
         m["largura_frac"] = round(max(width_row) * img.w / img.h, 3)
+        # rodada 10: clothing/hair extents so the builder follows
+        # THIS outfit (dress hem, shorts hem, sleeve end, hair length)
+        def _skin_frac(y0, y1, x0, x1):
+            cells = [col[y][x] for y in range(int(y0 * ny), int(y1 * ny))
+                     for x in range(int(x0 * nx), int(x1 * nx)) if col[y][x]]
+            return frac(cells, is_skin)
+        # leg skin starts below the hem (dress/shorts) or never (pants)
+        hem = None
+        for gy in range(int(0.42 * ny), int(0.88 * ny)):
+            if _skin_frac(gy / ny, (gy + 4) / ny, 0.36, 0.64) > 0.45:
+                hem = round(gy / ny, 3)
+                break
+        if hem:
+            m["barra_frac"] = hem
+        # arm skin starts below the sleeve end (short vs long sleeve)
+        sleeve = None
+        for gy in range(int(0.26 * ny), int(0.62 * ny)):
+            sides = (_skin_frac(gy / ny, (gy + 4) / ny, 0.02, 0.24)
+                     + _skin_frac(gy / ny, (gy + 4) / ny, 0.76, 0.98)) / 2
+            if sides > 0.40:
+                sleeve = round(gy / ny, 3)
+                break
+        if sleeve:
+            m["manga_frac"] = sleeve
+        # hair length: lowest dark mass beside the face
+        hair_low = 0.10
+        for gy in range(int(0.06 * ny), int(0.45 * ny)):
+            cells = [col[gy][x] for x in list(range(int(0.08 * nx), int(0.30 * nx)))
+                     + list(range(int(0.70 * nx), int(0.92 * nx))) if col[gy][x]]
+            if cells and frac(cells, lambda c: luminance(c) < 95) > 0.35:
+                hair_low = gy / ny
+        m["cabelo_ate_frac"] = round(hair_low, 3)
 
     elif tipo == "animal":
-        head = _blob(col, nx, ny, 0.6, 1.0, 0.0, 0.55, lambda c: True)
+        # head side (rodada 10): top mass at one end = head/neck;
+        # normalize head to +X so a left-facing animal is not built
+        # with the tail where the head is. Bird beak = saturated
+        # blob sticking out at head height on the head side.
+        def _dens(y0, y1, x0, x1):
+            cells = [fg[y][x] for y in range(int(y0 * ny), int(y1 * ny))
+                     for x in range(int(x0 * nx), int(x1 * nx))]
+            return sum(cells) / max(1, len(cells))
+        front_right = _dens(0.0, 0.38, 0.66, 1.0) >= _dens(0.0, 0.38, 0.0, 0.34)
+        m["frente_direita"] = bool(front_right)
+        def X(a, b):
+            return (a, b) if front_right else (1 - b, 1 - a)
+        _hx0, _hx1 = X(0.6, 1.0)
+        head = _blob(col, nx, ny, _hx0, _hx1, 0.0, 0.55, lambda c: True)
         if head:
+            if not front_right:
+                head["cx"] = round(1 - head["cx"], 3)
             m["cabeca"] = head
         m["corpo_y"] = top_med(0.25, 0.6, 0.3)
+        # leg length: belly bottom in the center columns (legs are
+        # at the sides); body depth = belly bottom - back top
+        belly = 0.62
+        for gy in range(int(0.35 * ny), ny):
+            row = fg[gy][int(0.38 * nx):int(0.62 * nx)]
+            if sum(row) / max(1, len(row)) < 0.35:
+                belly = gy / ny
+                break
+        m["barriga_y"] = round(belly, 3)
+        m["perna_frac"] = round(max(0.05, 1.0 - belly), 3)
+        # tail: top reach + density at the rear end
+        _rx0, _rx1 = X(0.0, 0.20)
+        m["rabo_topo_y"] = round(min(top[int(_rx0 * nx):int(_rx1 * nx)] or [0.5]), 3)
+        det["rabo_frac"] = round(_dens(0.0, 0.55, _rx0, _rx1), 3)
+        # ear mass above the head line (pointy ears / crest)
+        _ex0, _ex1 = X(0.62, 0.95)
+        det["orelha_frac"] = round(_dens(0.0, 0.22, _ex0, _ex1), 3)
+        # saddle/blanket patch on the back (horse): saturated mass
+        # in the back band contrasting with the coat
+        _back = [col[y][x] for y in range(int(0.22 * ny), int(0.45 * ny))
+                 for x in range(int(0.32 * nx), int(0.68 * nx)) if col[y][x]]
+        det["sela_frac"] = round(frac(_back, saturated), 3)
         pecas["corpo"] = _piece_color(col, nx, ny, 0.15, 0.65, 0.3, 0.65,
                                       lambda c: True, dom[0])
         pecas["barriga"] = _piece_color(col, nx, ny, 0.2, 0.65, 0.6, 0.85, bright, dom[1])
-        pecas["cabeca"] = _piece_color(col, nx, ny, 0.65, 1.0, 0.05, 0.5,
+        _cx0, _cx1 = X(0.65, 1.0)
+        pecas["cabeca"] = _piece_color(col, nx, ny, _cx0, _cx1, 0.05, 0.5,
                                        lambda c: True, pecas["corpo"])
+        _ox0, _ox1 = X(0.60, 0.95)
+        pecas["orelha"] = _piece_color(col, nx, ny, _ox0, _ox1, 0.0, 0.30,
+                                       lambda c: True, pecas["cabeca"])
+        _fx0, _fx1 = X(0.78, 1.0)
+        pecas["focinho"] = _piece_color(col, nx, ny, _fx0, _fx1, 0.25, 0.60,
+                                        bright, pecas["barriga"])
+        # beak / fin / mane accent: saturated color at the head end
+        pecas["bico"] = _piece_color(col, nx, ny, _fx0, _fx1, 0.15, 0.55,
+                                     saturated, dom[2])
+        pecas["pata"] = _piece_color(col, nx, ny, 0.1, 0.9, 0.85, 1.0,
+                                     bright, pecas["barriga"])
+        pecas["rabo"] = _piece_color(col, nx, ny, _rx0, _rx1, 0.0, 0.6,
+                                     lambda c: True, pecas["corpo"])
+        # mane: dark mass along the neck crest (horse)
+        _mx0, _mx1 = X(0.55, 0.85)
+        pecas["crina"] = _piece_color(col, nx, ny, _mx0, _mx1, 0.0, 0.45,
+                                      dark, pecas["corpo"])
+        pecas["sela"] = _piece_color(col, nx, ny, 0.32, 0.68, 0.22, 0.48,
+                                     saturated, dom[2])
+
+    elif tipo == "robo":
+        # rodada 10: head/torso/leg proportions + antenna + eyes,
+        # so a tall-thin robot and a short-wide one build differently
+        # head end: first width jump below the top (shoulders)
+        # head ends at the neck narrowing below the head mass
+        # (antenna is a narrow spike above it, arms widen below)
+        _peak = max(width_row[int(0.05 * ny):int(0.32 * ny)] or [0.4])
+        _band = [(width_row[gy], gy) for gy in range(int(0.16 * ny), int(0.55 * ny))]
+        _min_w, _min_gy = min(_band) if _band else (0.4, int(0.3 * ny))
+        head_end = _min_gy / ny if _min_w < _peak * 0.88 else 0.30
+        m["cabeca_frac"] = round(head_end, 3)
+        m["cabeca_largura_frac"] = round(_peak, 3)
+        m["ombro_largura_frac"] = round(
+            max(width_row[int(head_end * ny):int((head_end + 0.18) * ny)] or [0.7]), 3)
+        # leg split: center column empties below the torso
+        split = 0.72
+        for gy in range(int(0.45 * ny), int(0.92 * ny)):
+            if not fg[gy][nx // 2]:
+                split = gy / ny
+                break
+        m["perna_inicio_frac"] = round(split, 3)
+        # antenna: narrow center mass above the head shoulders line
+        cells = [fg[y][x] for y in range(0, int(0.14 * ny))
+                 for x in range(int(0.42 * nx), int(0.58 * nx))]
+        side = [fg[y][x] for y in range(0, int(0.14 * ny))
+                for x in list(range(0, int(0.30 * nx))) + list(range(int(0.70 * nx), nx))]
+        det["antena"] = bool(cells and sum(cells) / len(cells) > 0.18
+                             and side and sum(side) / len(side) < 0.10)
+        # eyes: bright/saturated blobs in the head band; a wide dark
+        # band with bright slits = visor
+        _eyes = _blob(col, nx, ny, 0.15, 0.85, 0.08, max(0.16, head_end),
+                      lambda c: luminance(c) > 150 or _sat(c) > 110)
+        if _eyes:
+            m["olhos"] = _eyes
+        _head_cells = [col[y][x] for y in range(int(0.08 * ny), int(max(0.16, head_end) * ny))
+                       for x in range(int(0.15 * nx), int(0.85 * nx)) if col[y][x]]
+        det["visor_frac"] = round(frac(_head_cells, dark), 3)
+        det["olho_forma"] = ("visor" if det["visor_frac"] > 0.24
+                             else "redondo")
+        pecas["cabeca"] = _piece_color(col, nx, ny, 0.2, 0.8, 0.05, max(0.12, head_end),
+                                       lambda c: True, dom[0])
+        pecas["torso"] = _piece_color(col, nx, ny, 0.25, 0.75,
+                                      head_end, min(0.85, split + 0.08),
+                                      saturated, dom[0])
+        pecas["braco"] = _piece_color(col, nx, ny, 0.0, 0.22,
+                                      head_end, 0.80, lambda c: True, dom[1])
+        pecas["perna"] = _piece_color(col, nx, ny, 0.25, 0.75, split, 1.0,
+                                      lambda c: True, dom[1])
+        pecas["olho"] = _piece_color(col, nx, ny, 0.15, 0.85, 0.08,
+                                     max(0.16, head_end),
+                                     lambda c: luminance(c) > 130 or _sat(c) > 100,
+                                     dom[2])
+        pecas["antena_ponta"] = _piece_color(col, nx, ny, 0.38, 0.62, 0.0, 0.16,
+                                             saturated, dom[2])
 
     # silhouette profile (10 width bands) + pattern + subtype:
     # builders scale/paint from these instead of fixed proportions
     m["perfil_largura"]=[round(statistics.median(width_row[int(i*ny/10):int((i+1)*ny/10)] or [0]),3) for i in range(10)]
     m["preenchimento"]=round(sum(sum(r) for r in fg)/(nx*ny),3)
-    _pad,_pad_cor,_pad_int=_pattern(col,nx,ny)
+    if tipo=="animal":
+        # coat pattern from the body band only (rodada 10): the whole
+        # frame rows (back/belly/legs) fake horizontal stripes on a
+        # solid dog; inside the flank, tiger stripes are vertical
+        # bands and a cream belly reads as two-tone
+        _sub=[row[int(0.08*nx):int(0.80*nx)] for row in col[int(0.16*ny):int(0.74*ny)]]
+        _pad,_pad_cor,_pad_int=_pattern(_sub,len(_sub[0]),len(_sub))
+        if _pad=="listras_h": _pad="dois_tons"
+        # thin dark stripes (tiger) vanish in column medians; count
+        # dark-fraction column transitions inside the flank instead
+        _cd=[]
+        for _x in range(len(_sub[0])):
+            _cells=[_sub[_y][_x] for _y in range(len(_sub)) if _sub[_y][_x]]
+            _cd.append(frac(_cells,lambda c:luminance(c)<95) if _cells else 0.0)
+        _trans=sum(1 for u,v in zip(_cd,_cd[1:]) if (u>0.30)!=(v>0.30))
+        det["listras_corpo"]=_trans
+        if _trans>=6 and _pad in ("manchas","liso","dois_tons"):
+            _pad="listras_v"; _pad_int=0.85
+            _dark=[c for _row in _sub for c in _row if c and luminance(c)<95]
+            if _dark:
+                _b=Counter((r//32,g//32,b//32) for r,g,b in _dark).most_common(1)[0][0]
+                _pad_cor=tuple(c*32+16 for c in _b)
+    else:
+        _pad,_pad_cor,_pad_int=_pattern(col,nx,ny)
     det["padrao"]=_pad; det["padrao_intensidade"]=_pad_int
     # repeated dark windows in the upper band (bus/train subtype)
     _cd=[]
@@ -1105,11 +1685,38 @@ def measure(img, tipo, dom):
     det["janelas_fileira"]=sum(1 for u,v in zip(_cd,_cd[1:]) if (u>0.32)!=(v>0.32))
     # per-piece colors for the new categories (sampled in-region)
     if tipo in ("caminhao","trem"):
-        pecas["carroceria"]=_piece_color(col,nx,ny,0.05,0.95,0.35,0.75,saturated,dom[0])
+        pecas["carroceria"]=_piece_color(col,nx,ny,0.05,0.95,0.35,0.75,saturated,dom[0],bright=True)
+        if tipo=="trem":
+            # white wagon + red stripe: the saturated sample picks
+            # the stripe and the whole wagon builds red (rodada 13).
+            # When bright low-sat paint covers much of the flank it
+            # IS the body; the stripe is sampled separately as faixa.
+            _fl=[col[y][x] for y in range(int(0.30*ny),int(0.82*ny))
+                 for x in range(int(0.05*nx),int(0.95*nx)) if col[y][x]]
+            _bright=[c for c in _fl if luminance(c)>150 and _sat(c)<95]
+            if _fl and len(_bright)/len(_fl)>0.32:
+                pecas["carroceria"]=_piece_color(
+                    col,nx,ny,0.05,0.95,0.30,0.82,
+                    lambda c: luminance(c)>150 and _sat(c)<95,dom[0])
         pecas["vidro"]=_piece_color(col,nx,ny,0.05,0.95,0.14,0.46,
                                     lambda c: luminance(c)<110,[0.02,0.05,0.09])
         pecas["rodas"]=_piece_color(col,nx,ny,0.0,1.0,0.72,1.0,dark,dom[1])
         pecas["farol"]=_piece_color(col,nx,ny,0.8,1.0,0.4,0.75,bright,[0.9,0.9,0.9])
+        # stripe = saturated band above/below the windows (trem/bus
+        # faixa was falling back to lilac EXTRA, rodada 11)
+        pecas["faixa"]=_piece_color(col,nx,ny,0.05,0.95,0.04,0.34,saturated,dom[1],bright=True)
+        if tipo=="caminhao":
+            # cab = saturated side, cargo box = bright opposite side
+            # (white box + red cab was building a lilac cab, rodada 11)
+            _sat_x=[x/nx for y in range(int(0.25*ny),int(0.8*ny))
+                    for x in range(nx) if col[y][x] and saturated(col[y][x])]
+            _cab_right=bool(_sat_x) and statistics.median(_sat_x)>0.5
+            _bx=(0.02,0.55) if _cab_right else (0.45,0.98)
+            _cx=(0.55,0.98) if _cab_right else (0.02,0.45)
+            pecas["bau"]=_piece_color(col,nx,ny,_bx[0],_bx[1],0.08,0.72,
+                                      lambda c: luminance(c)>120,dom[0],bright=True)
+            pecas["cabine"]=_piece_color(col,nx,ny,_cx[0],_cx[1],0.25,0.8,
+                                         saturated,pecas["carroceria"],bright=True)
     elif tipo=="helicoptero":
         pecas["cabine"]=_piece_color(col,nx,ny,0.25,0.75,0.3,0.7,saturated,dom[0])
         pecas["vidro"]=_piece_color(col,nx,ny,0.55,0.9,0.3,0.65,
@@ -1119,12 +1726,155 @@ def measure(img, tipo, dom):
         pecas["aleta"]=_piece_color(col,nx,ny,0.0,1.0,0.62,0.92,saturated,dom[1])
         pecas["janela"]=_piece_color(col,nx,ny,0.35,0.65,0.3,0.55,saturated,dom[2])
     elif tipo=="sofa":
-        pecas["tecido"]=_piece_color(col,nx,ny,0.1,0.9,0.2,0.7,saturated,dom[0])
-        pecas["almofada"]=_piece_color(col,nx,ny,0.2,0.8,0.45,0.8,saturated,dom[1])
+        # tecido from the back band, almofada from the seat band
+        # (rodada 14: one mixed sample made a medium-blue sofa build
+        # light cyan -- the light seat cushions won the bucket)
+        pecas["tecido"]=_piece_color(col,nx,ny,0.1,0.9,0.12,0.52,saturated,dom[0])
+        pecas["almofada"]=_piece_color(col,nx,ny,0.2,0.8,0.52,0.85,saturated,pecas["tecido"])
     elif tipo=="tenis":
-        pecas["cabedal"]=_piece_color(col,nx,ny,0.05,0.75,0.3,0.8,saturated,dom[0])
+        # upper from the collar/tongue band, accent from the side
+        # panel: sampling the whole flank made a blue/yellow/white
+        # shoe build all-yellow (rodada 11)
+        pecas["cabedal"]=_piece_color(col,nx,ny,0.05,0.8,0.10,0.48,saturated,dom[0],bright=True)
         pecas["sola"]=_piece_color(col,nx,ny,0.05,0.95,0.86,1.0,bright,[0.9,0.9,0.9])
-        pecas["detalhe_tenis"]=_piece_color(col,nx,ny,0.1,0.9,0.45,0.85,saturated,dom[2])
+        pecas["detalhe_tenis"]=_piece_color(col,nx,ny,0.1,0.9,0.45,0.85,saturated,dom[2],bright=True)
+        if sum((a-b)**2 for a,b in zip(pecas["cabedal"],pecas["detalhe_tenis"]))<0.04:
+            pecas["detalhe_tenis"]=dom[2]
+    # per-piece colors for the remaining categories (rodada 11): the
+    # dominant color alone mislabels pieces (blue stripe -> whole
+    # plane, lilac basket -> bike frame, grey region -> tree trunk)
+    elif tipo=="aviao":
+        pecas["fuselagem"]=_piece_color(col,nx,ny,0.2,0.9,0.3,0.7,bright,dom[1],bright=True)
+        pecas["faixa"]=_piece_color(col,nx,ny,0.15,0.9,0.35,0.8,saturated,dom[0],bright=True)
+        pecas["cauda"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.35,saturated,pecas["faixa"],bright=True)
+        pecas["asa"]=_piece_color(col,nx,ny,0.1,0.9,0.55,0.95,
+                                  lambda c: luminance(c)>110,pecas["fuselagem"],bright=True)
+    elif tipo=="barco":
+        pecas["casco"]=_piece_color(col,nx,ny,0.05,0.95,0.62,1.0,
+                                    lambda c: luminance(c)>90,dom[1],bright=True)
+        pecas["vela"]=_piece_color(col,nx,ny,0.25,0.85,0.05,0.6,bright,[0.9,0.9,0.9],bright=True)
+        pecas["cabine"]=_piece_color(col,nx,ny,0.05,0.6,0.35,0.7,saturated,dom[0],bright=True)
+        pecas["mastro"]=_piece_color(col,nx,ny,0.35,0.7,0.0,0.6,dark,dom[2])
+    elif tipo=="bicicleta":
+        pecas["quadro"]=_piece_color(col,nx,ny,0.2,0.85,0.25,0.75,
+                                     lambda c: _sat(c)>36 and max(c)>70,dom[0],bright=True)
+        pecas["selim"]=_piece_color(col,nx,ny,0.1,0.6,0.05,0.4,dark,dom[1])
+        pecas["cesta"]=_piece_color(col,nx,ny,0.55,1.0,0.1,0.55,light_gray,dom[2],bright=True)
+    elif tipo=="dinossauro":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.15,0.85,0.25,0.7,saturated,dom[0],bright=True)
+        pecas["barriga"]=_piece_color(col,nx,ny,0.3,0.7,0.5,0.78,
+                                      lambda c: luminance(c)>110 and _sat(c)>22,dom[1],bright=True)
+        pecas["placa"]=_piece_color(col,nx,ny,0.1,0.9,0.0,0.35,saturated,dom[2],bright=True)
+    elif tipo=="arvore":
+        pecas["copa"]=_piece_color(col,nx,ny,0.05,0.95,0.0,0.6,saturated,dom[0],bright=True)
+        pecas["tronco"]=_piece_color(col,nx,ny,0.38,0.62,0.5,1.0,dark,dom[1])
+        pecas["fruta"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.6,bright,dom[2],bright=True)
+    elif tipo=="guitarra":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.15,0.85,0.5,1.0,saturated,dom[1],bright=True)
+        pecas["braco"]=_piece_color(col,nx,ny,0.35,0.65,0.0,0.45,saturated,pecas["corpo"],bright=True)
+        pecas["escala"]=_piece_color(col,nx,ny,0.4,0.6,0.0,0.6,dark,dom[0])
+        # boca do violao (dark round hole, body centre) vs captadores
+        # da eletrica (dark bars low on a solid body) -- rodada 14
+        def _dark_frac(x0,x1,y0,y1):
+            cells=[col[y][x] for y in range(int(y0*ny),int(y1*ny))
+                   for x in range(int(x0*nx),int(x1*nx)) if col[y][x]]
+            return round(frac(cells,dark),3) if cells else 0.0
+        det["boca_frac"]=_dark_frac(0.40,0.60,0.46,0.68)
+        det["captador_frac"]=_dark_frac(0.35,0.65,0.62,0.86)
+    elif tipo=="cadeira":
+        pecas["encosto"]=_piece_color(col,nx,ny,0.15,0.85,0.0,0.45,saturated,dom[0])
+        pecas["assento"]=_piece_color(col,nx,ny,0.1,0.9,0.4,0.7,saturated,pecas["encosto"])
+        pecas["pernas"]=_piece_color(col,nx,ny,0.05,0.95,0.65,1.0,dark,dom[1])
+    elif tipo=="casa":
+        pecas["telhado"]=_piece_color(col,nx,ny,0.05,0.95,0.0,0.4,saturated,dom[1],bright=True)
+        # parede: warm light paint across both walls (rodada 14: the
+        # old left-strip bright-weighted sample picked the grey
+        # shadow side and a cream house built grey). Warm = r>b;
+        # grey shadow/trim has r~b. Fall back to light neutral.
+        _warm=lambda c: luminance(c)>115 and c[0]-c[2]>14 and _sat(c)<140
+        pecas["parede"]=_piece_color(col,nx,ny,0.05,0.95,0.42,0.88,_warm,dom[0])
+        if pecas["parede"]==dom[0]:
+            pecas["parede"]=_piece_color(
+                col,nx,ny,0.05,0.95,0.42,0.88,
+                lambda c: luminance(c)>125 and _sat(c)<110,dom[0])
+        # porta: a white/cream door in a saturated frame sampled as
+        # the frame colour (red door, rodada 11). Bright low-sat
+        # mass in the centre strip = the door leaf itself.
+        _dc=[col[y][x] for y in range(int(0.50*ny),int(0.82*ny))
+             for x in range(int(0.44*nx),int(0.56*nx)) if col[y][x]]
+        _dl=[c for c in _dc if luminance(c)>165 and _sat(c)<80]
+        _ds=[c for c in _dc if _sat(c)>70 and max(c)>80]
+        if _dc and len(_dl)/len(_dc)>0.20 and len(_dl)>len(_ds)*0.8:
+            pecas["porta"]=_piece_color(
+                col,nx,ny,0.44,0.56,0.50,0.82,
+                lambda c: luminance(c)>165 and _sat(c)<80,dom[2])
+        else:
+            pecas["porta"]=_piece_color(col,nx,ny,0.35,0.65,0.45,0.95,saturated,dom[2],bright=True)
+    elif tipo=="objeto":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.1,0.9,0.3,0.85,saturated,dom[1],bright=True)
+        pecas["topo_peca"]=_piece_color(col,nx,ny,0.2,0.8,0.0,0.35,bright,dom[0],bright=True)
+        pecas["base_peca"]=_piece_color(col,nx,ny,0.15,0.85,0.8,1.0,light_gray,dom[2],bright=True)
+    # ---- rodada 14: per-piece colors for the new categories ----
+    elif tipo=="drone":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.32,0.68,0.30,0.68,
+                                    lambda c: luminance(c)>90,dom[0],bright=True)
+        pecas["rotor"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.42,dark,dom[1])
+        pecas["acento"]=_piece_color(col,nx,ny,0.25,0.75,0.25,0.70,saturated,dom[2],bright=True)
+        pecas["camera"]=_piece_color(col,nx,ny,0.38,0.62,0.62,1.0,dark,dom[1])
+    elif tipo=="navio":
+        pecas["casco"]=_piece_color(col,nx,ny,0.05,0.95,0.68,1.0,
+                                    lambda c: luminance(c)>45,dom[0],bright=True)
+        pecas["superestrutura"]=_piece_color(col,nx,ny,0.05,0.95,0.08,0.62,bright,dom[1],bright=True)
+        pecas["conteiner"]=_piece_color(col,nx,ny,0.08,0.80,0.30,0.66,saturated,dom[2],bright=True)
+        pecas["chamine"]=_piece_color(col,nx,ny,0.55,0.98,0.0,0.42,saturated,pecas["conteiner"],bright=True)
+        pecas["faixa"]=_piece_color(col,nx,ny,0.05,0.95,0.58,0.74,saturated,pecas["chamine"],bright=True)
+        _cc=[col[y][x] for y in range(int(0.30*ny),int(0.66*ny))
+             for x in range(int(0.08*nx),int(0.80*nx)) if col[y][x]]
+        det["conteiner_frac"]=round(frac(_cc,saturated),3) if _cc else 0.0
+    elif tipo=="mesa":
+        pecas["tampo"]=_piece_color(col,nx,ny,0.05,0.95,0.08,0.45,
+                                    lambda c: luminance(c)>55,dom[0],bright=True)
+        pecas["pernas"]=_piece_color(col,nx,ny,0.05,0.95,0.50,1.0,
+                                     lambda c: luminance(c)>35,pecas["tampo"])
+        # objeto sobre o tampo (livro): amostra SO a faixa acima do
+        # tampo; a regiao antiga (0-0.30) incluia a madeira saturada
+        # do tampo e o acento saia igual ao tampo -> livro sumia
+        # (rodada 15/16). Sem objeto, a faixa e o proprio tampo e o
+        # acento continua ~= tampo (builder nao poe livro).
+        pecas["acento"]=_piece_color(col,nx,ny,0.15,0.85,0.0,0.16,saturated,dom[2],bright=True)
+        _top=[col[y][x] for y in range(int(0.16*ny))
+              for x in range(int(0.15*nx),int(0.85*nx)) if col[y][x]]
+        det["objeto_topo_frac"]=round(frac(_top,saturated),3) if _top else 0.0
+    elif tipo=="luminaria":
+        pecas["cupula"]=_piece_color(col,nx,ny,0.08,0.92,0.0,0.48,
+                                     lambda c: luminance(c)>90,dom[0],bright=True)
+        pecas["haste"]=_piece_color(col,nx,ny,0.38,0.62,0.45,1.0,dark,dom[1])
+        pecas["base"]=_piece_color(col,nx,ny,0.20,0.80,0.85,1.0,
+                                   lambda c: luminance(c)>35,pecas["haste"])
+        pecas["bulbo"]=_piece_color(col,nx,ny,0.35,0.65,0.38,0.62,bright,[0.95,0.85,0.55],bright=True)
+    elif tipo=="predio":
+        pecas["parede"]=_piece_color(col,nx,ny,0.08,0.92,0.08,0.92,
+                                     lambda c: luminance(c)>95 and _sat(c)<120,dom[0])
+        pecas["janela"]=_piece_color(col,nx,ny,0.08,0.92,0.08,0.88,
+                                     lambda c: luminance(c)<115,dom[1])
+        pecas["porta"]=_piece_color(col,nx,ny,0.38,0.62,0.78,1.0,dark,dom[2])
+        pecas["telhado"]=_piece_color(col,nx,ny,0.05,0.95,0.0,0.14,
+                                      lambda c: luminance(c)>45,pecas["parede"])
+        pecas["janela_acesa"]=_piece_color(col,nx,ny,0.08,0.92,0.08,0.88,
+                                           lambda c: luminance(c)>175 and c[0]>c[2]+40,
+                                           pecas["janela"],bright=True)
+    elif tipo=="controle":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.08,0.92,0.10,0.85,
+                                    lambda c: luminance(c)>30,dom[0])
+        pecas["botao"]=_piece_color(col,nx,ny,0.62,0.98,0.15,0.65,saturated,dom[2],bright=True)
+        pecas["analogico"]=_piece_color(col,nx,ny,0.10,0.70,0.30,0.80,dark,dom[1])
+        pecas["acento"]=_piece_color(col,nx,ny,0.35,0.65,0.08,0.40,light_gray,pecas["botao"],bright=True)
+    elif tipo=="celular":
+        pecas["tela"]=_piece_color(col,nx,ny,0.18,0.82,0.10,0.88,
+                                   lambda c: _sat(c)>45 or luminance(c)<110,dom[0],bright=True)
+        pecas["moldura"]=_piece_color(col,nx,ny,0.0,1.0,0.0,1.0,dark,dom[1])
+        pecas["camera"]=_piece_color(col,nx,ny,0.30,0.70,0.0,0.22,dark,pecas["moldura"])
+        pecas["acento"]=_piece_color(col,nx,ny,0.25,0.75,0.82,1.0,light_gray,dom[2],bright=True)
     if "vidro" in pecas:
         _v=pecas["vidro"]
         if max(_v)-min(_v)>0.35: pecas["vidro"]=[0.02,0.05,0.09]
@@ -1145,11 +1895,29 @@ def main():
     else:
         escura = [0.02, 0.02, 0.02]
 
-    hair = img.band_color(0.00, 0.07, 0.38, 0.62, [0.01, 0.01, 0.01])
-    skin = img.band_color(0.08, 0.15, 0.42, 0.58, [0.45, 0.26, 0.16])
-    shirt = img.band_color(0.24, 0.45, 0.38, 0.62, [0.02, 0.02, 0.02])
-    jeans = img.band_color(0.56, 0.80, 0.38, 0.62, [0.04, 0.10, 0.28])
-    shoe = img.band_color(0.93, 1.00, 0.30, 0.70, [0.85, 0.85, 0.85])
+    # outfit colors by dominant bucket of matching pixels (rodada
+    # 10): plain band medians mix cap+glasses into skin, straps+
+    # print into shirt, jeans into shoes
+    def _bucket(samples, pred, fallback):
+        s = [c for c in samples if pred(c)]
+        if len(s) < 20:
+            return fallback
+        _b = Counter((r // 32, g // 32, b // 32) for r, g, b in s).most_common(1)[0][0]
+        return lin([c * 32 + 16 for c in _b])
+    hair = _bucket(img.samples(0.00, 0.10, 0.30, 0.70),
+                   lambda c: not is_skin(c) and luminance(c) < 170,
+                   img.band_color(0.00, 0.07, 0.38, 0.62, [0.01, 0.01, 0.01]))
+    skin = _bucket(img.samples(0.06, 0.22, 0.35, 0.65), is_skin,
+                   img.band_color(0.08, 0.15, 0.42, 0.58, [0.45, 0.26, 0.16]))
+    shirt = _bucket(img.samples(0.24, 0.45, 0.38, 0.62),
+                    lambda c: not is_skin(c),
+                    img.band_color(0.24, 0.45, 0.38, 0.62, [0.02, 0.02, 0.02]))
+    jeans = _bucket(img.samples(0.56, 0.80, 0.38, 0.62),
+                    lambda c: not is_skin(c),
+                    img.band_color(0.56, 0.80, 0.38, 0.62, [0.04, 0.10, 0.28]))
+    shoe = _bucket(img.samples(0.92, 1.00, 0.30, 0.70),
+                   lambda c: not is_skin(c),
+                   img.band_color(0.93, 1.00, 0.30, 0.70, [0.85, 0.85, 0.85]))
 
     # --- accessory heuristics (conservative) ---
     # hat: top band much wider than the face band, or top color very
@@ -1158,6 +1926,12 @@ def main():
     face_width = img.band_fill(0.08, 0.16)
     hat_color = img.band_color(0.0, 0.05, 0.3, 0.7, hair)
     hat = tipo == "humano" and top_width > face_width * 1.35 and top_width > 0.45
+    if tipo == "humano" and not hat:
+        _top_c = img.samples(0.0, 0.07, 0.30, 0.70)
+        _face_s = img.samples(0.10, 0.20, 0.38, 0.62)
+        hat = bool(top_width > 0.28 and len(_top_c) >= 20
+                   and frac(_top_c, lambda c: max(c) - min(c) > 85) > 0.55
+                   and frac(_face_s, is_skin) > 0.30)
 
     # glasses: dark horizontal strip across the eyes band
     eyes = img.samples(0.095, 0.125, 0.30, 0.70)
@@ -1282,8 +2056,20 @@ def main():
     grade = [[img.band_color(i/3, (i+1)/3, j/3, (j+1)/3, dom[0])
               for j in range(3)] for i in range(3)]
 
+    # sleeve / sole / glasses colors (rodada 10): pieces follow the
+    # photo instead of the print color or a fixed white sole
+    sleeve_color = img.band_color(0.34, 0.55, 0.02, 0.20, shirt)
+    sole_color = img.band_color(0.965, 1.0, 0.30, 0.70, [0.9, 0.9, 0.88])
+    glasses_color = img.band_color(0.095, 0.135, 0.30, 0.70, [0.01, 0.01, 0.01])
+
     colors = {
         "tipo": tipo, "confianca": confianca,
+        # vestido/mochila were detected but never emitted (rodada 10
+        # bug: the human builder never saw the flags)
+        "vestido": bool(vestido), "vestido_cor": vestido_cor,
+        "mochila": bool(mochila), "mochila_cor": mochila_cor,
+        "sleeve_color": sleeve_color, "sole_color": sole_color,
+        "glasses_color": glasses_color,
         "identificacao_motivos": motivos, "segunda_opcao": segunda,
         "has_print": bool(has_print), "print_color": print_color,
         "print_shape": print_shape,

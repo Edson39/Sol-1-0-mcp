@@ -21,9 +21,8 @@ import bpy
 import numpy as np
 
 # Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
-# (512MB). Materiais planos, sem imagens procedurais nem shaders
-# caros (coat/sheen/subsurface). O bot do Discord nao usa esta
-# variavel e continua com textura completa.
+# (512MB). O bot do Discord usa ~/workspace/tools/ sem esta variavel
+# e continua com qualidade total.
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 _SIZE = 64 if LIGHT else 160
 _cache = {}
@@ -110,7 +109,7 @@ def _pattern(kind, size=_SIZE):
         streak = np.exp(-((u + v - 0.75) ** 2) / 0.012) \
             + 0.6 * np.exp(-((u + v - 1.25) ** 2) / 0.02)
         height = np.full((size, size), 0.5, np.float32)
-        shade = 0.88 + 0.38 * streak + 0.06 * (blotch - 0.5)
+        shade = 0.90 + 0.20 * streak + 0.06 * (blotch - 0.5)
     elif kind == "leather":
         cells = _noise(rng, size, 24)
         edge = np.abs(np.gradient(_blur(cells, 2))[0]) \
@@ -134,12 +133,28 @@ def _pattern(kind, size=_SIZE):
     else:  # plastic and anything unknown: fine speckle
         height = 0.5 + 0.14 * (blotch2 - 0.5) + 0.08 * (fine - 0.5)
         shade = 0.94 + 0.10 * (blotch2 - 0.5) + 0.04 * (fine - 0.5)
-    return (np.clip(shade, 0.25, 1.6).astype(np.float32),
+    if kind not in ("tire", "glass"):
+        shade = shade / max(0.85, min(1.0, float(shade.mean())))
+    return (np.clip(shade, 0.25, 1.45).astype(np.float32),
             np.clip(height, 0, 1).astype(np.float32))
 
 
 def _make_image(name, rgb_array, colorspace):
-    """rgb_array: (h, w, 3) or (h, w, 4) float 0..1 -> packed bpy image."""
+    """rgb_array: (h, w, 3) or (h, w, 4) float 0..1 LINEAR -> bpy image.
+
+    An sRGB-tagged image stores sRGB-encoded bytes: writing linear
+    values raw made Blender and the glTF exporter decode them a
+    second time (orange 240,110,10 embedded as 222,40,1, rodada 11),
+    darkening/shifting every textured color in preview and .glb.
+    """
+    rgb_array = np.clip(rgb_array.astype(np.float32), 0, 1)
+    if colorspace == "sRGB":
+        rgb = rgb_array[:, :, :3]
+        enc = np.where(rgb <= 0.0031308, rgb * 12.92,
+                       1.055 * np.power(rgb, 1 / 2.4) - 0.055)
+        rgb_array = np.concatenate(
+            [enc, rgb_array[:, :, 3:]], axis=2) \
+            if rgb_array.shape[2] == 4 else enc
     h, w = rgb_array.shape[:2]
     if rgb_array.shape[2] == 3:
         alpha = np.ones((h, w, 1), np.float32)
@@ -170,7 +185,7 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
                  repeat=1.0, normal_strength=1.0):
     """Principled material with baked procedural base-color (+normal) image."""
     rgb = tuple(float(c) for c in rgb[:3])
-    if LIGHT:
+    if LIGHT:  # material plano, sem imagem procedural/coat/sheen
         m = bpy.data.materials.new(name)
         m.use_nodes = True
         bsdf = m.node_tree.nodes["Principled BSDF"]
@@ -197,28 +212,28 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
         if inp in bsdf.inputs:
             bsdf.inputs[inp].default_value = value
     if kind == "paint":
-        _set("Coat Weight", 1.0)
-        _set("Coat Roughness", 0.08)
-        _set("Specular IOR Level", 0.65)
+        _set("Coat Weight", 0.55)
+        _set("Coat Roughness", 0.16)
+        _set("Specular IOR Level", 0.5)
     elif kind == "glass":
-        _set("Coat Weight", 1.0)
-        _set("Coat Roughness", 0.04)
-        _set("Specular IOR Level", 0.9)
+        _set("Coat Weight", 0.6)
+        _set("Coat Roughness", 0.12)
+        _set("Specular IOR Level", 0.6)
         _set("Alpha", 0.55)
         try:
             m.surface_render_method = "BLENDED"
         except Exception:
             pass
     elif kind in ("chrome", "metal"):
-        _set("Coat Weight", 0.35)
+        _set("Coat Weight", 0.2)
         _set("Coat Roughness", 0.12)
     elif kind == "plastic":
-        _set("Coat Weight", 0.45)
-        _set("Coat Roughness", 0.22)
+        _set("Coat Weight", 0.25)
+        _set("Coat Roughness", 0.28)
     elif kind in ("fabric", "denim", "fur", "hair", "leaf"):
-        _set("Sheen Weight", 0.28 if kind == "hair" else 0.45)
-        _set("Sheen Roughness", 0.65)
-        _set("Sheen Color", (*[min(1.0, c * 1.25 + 0.02) for c in rgb], 1))
+        _set("Sheen Weight", {"hair": 0.06, "fur": 0.08, "leaf": 0.0, "fabric": 0.06, "denim": 0.06}.get(kind, 0.12))
+        _set("Sheen Roughness", 0.8)
+        _set("Sheen Color", (*rgb, 1))
     elif kind == "skin":
         _set("Subsurface Weight", 0.18)
         _set("Subsurface Radius", (0.35, 0.12, 0.08))

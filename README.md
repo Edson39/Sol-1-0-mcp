@@ -5,10 +5,12 @@ hospedar no **Render** e adicionar como **conector personalizado no
 Claude** (pelo celular mesmo). Quem usa pede por imagem ou texto e
 recebe a prévia + link pra baixar o arquivo `.glb`.
 
-São **20 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
+São **27 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
 objeto, avião, barco, bicicleta, robô, dinossauro, casa, árvore,
-guitarra, caminhão/ônibus, trem, helicóptero, foguete e tênis —
-com subtipos (picape, esportiva, ave, lancha, sobrado...). Com
+guitarra, caminhão/ônibus, trem, helicóptero, foguete, tênis, drone,
+navio, mesa, luminária, prédio, controle e celular —
+com subtipos (picape, esportiva, scooter, trail, ave, lancha,
+sobrado, violão/elétrica...). Com
 imagem, ele identifica o que é e analisa cores/proporções daquela
 foto pra montar o modelo o mais fiel possível.
 
@@ -17,7 +19,7 @@ foto pra montar o modelo o mais fiel possível.
 | Ferramenta | O que faz |
 |---|---|
 | `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb`. Com `incluir_glb_base64: true`, devolve também o `.glb` em base64 em `structuredContent.glb_base64` (com `glb_tamanho_bytes`), pra embutir em HTML/jogo |
-| `listar_categorias` | Lista as 20 categorias e subtipos |
+| `listar_categorias` | Lista as 27 categorias e subtipos |
 | `status` | Servidor no ar, tempo ligado, modelos gerados |
 
 ## Como subir no Render (pelo celular)

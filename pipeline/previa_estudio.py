@@ -57,26 +57,41 @@ def _cyclorama(center, radius, floor_z, material):
 
 def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
                   target_frac=0.5, theme=None, zoom=0.92):
-    # Modo leve (MCP no Render free, 512MB): 512px, 1 sample, sem
-    # denoiser (OpenImageDenoise e o maior consumidor de RAM da
-    # previa), sem bounces/fast-GI/reflexo. So a copia do MCP usa
-    # SOL_LIGHT_MODE; o bot continua com a previa de estudio cheia.
-    light = os.environ.get("SOL_LIGHT_MODE") == "1"
     scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
+    # Modo leve (MCP/Render free): 512px, 1 sample, sem denoiser
+    # (OIDN e o maior consumidor de RAM), sem bounces. So a copia
+    # do MCP usa SOL_LIGHT_MODE; o bot segue com previa cheia.
+    light = os.environ.get("SOL_LIGHT_MODE") == "1"
+    if light:
+        res_x, res_y = 512, max(256, int(512 * res_y / res_x))
+        scene.cycles.use_persistent_data = False
+    # rodada 12 (velocidade): knobs por env pra medir antes de mudar
+    # o padrao; defaults = comportamento aprovado ate a rodada 11
+    scene.render.engine = os.environ.get("PREVIEW_ENGINE", "CYCLES")
+    if scene.render.engine != "CYCLES":  # EEVEE: AA temporal basta
+        try:
+            scene.eevee.taa_render_samples = int(
+                os.environ.get("PREVIEW_TAA", "16"))
+            scene.eevee.use_raytracing = bool(
+                os.environ.get("PREVIEW_EEVEE_RT"))
+        except Exception:
+            pass
     # Speed (2026-12-12): 12 samples at 840px took ~47s on this CPU.
     # The studio scene is mostly direct light + denoiser, so fewer
     # samples with adaptive sampling, shallower bounces and no light
     # tree (only 3 lights) look the same in Discord at a fraction of
     # the time. PREVIEW_* env vars exist for tuning/retry fallbacks.
-    scene.cycles.samples = int(os.environ.get(
-        "PREVIEW_SAMPLES", "1" if light else "4"))
+    # Rodada 12 (2026-12-13): render was 70-85% of end-to-end time
+    # (9-15s of 13-20s). 4 -> 2 samples halved it (carro 11.1 -> 6.2s)
+    # with no visible change even at 2x zoom (MAE 2.1/255 vs the
+    # 4-sample preview; 1 sample showed fireflies in the shadow and
+    # was rejected). Resolution stays 720px.
+    scene.cycles.samples = int(os.environ.get("PREVIEW_SAMPLES", "1" if light else "2"))
     scene.cycles.use_adaptive_sampling = not light
     scene.cycles.adaptive_threshold = float(
         os.environ.get("PREVIEW_THRESHOLD", "0.03"))
     scene.cycles.adaptive_min_samples = 1 if light else 2
-    scene.cycles.max_bounces = int(os.environ.get(
-        "PREVIEW_BOUNCES", "0" if light else "2"))
+    scene.cycles.max_bounces = int(os.environ.get("PREVIEW_BOUNCES", "0" if light else "2"))
     scene.cycles.diffuse_bounces = 0 if light else 1
     scene.cycles.glossy_bounces = 0 if light else 2
     scene.cycles.transmission_bounces = 0 if light else 1
@@ -84,14 +99,6 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     scene.cycles.caustics_reflective = False
     scene.cycles.caustics_refractive = False
     scene.cycles.transparent_max_bounces = 0 if light else 2
-    if light:
-        scene.cycles.use_persistent_data = False
-        try:
-            scene.cycles.tile_size = 256
-        except Exception:
-            pass
-        scene.render.threads_mode = "FIXED"
-        scene.render.threads = 1
     scene.cycles.blur_glossy = 1.0
     scene.cycles.sample_clamp_indirect = 3.0
     try:
@@ -99,11 +106,13 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     except Exception:
         pass
     scene.cycles.device = "CPU"
-    scene.cycles.use_denoising = not light
+    scene.cycles.use_denoising = (not light) and os.environ.get("PREVIEW_DENOISE", "1") != "0"
     try:
         scene.cycles.denoiser = "OPENIMAGEDENOISE"
-        scene.cycles.denoising_prefilter = "FAST"
-        scene.cycles.denoising_quality = "BALANCED"
+        scene.cycles.denoising_prefilter = os.environ.get(
+            "PREVIEW_DENOISE_PREFILTER", "FAST")
+        scene.cycles.denoising_quality = os.environ.get(
+            "PREVIEW_DENOISE_QUALITY", "BALANCED")
     except Exception:
         pass
     if not light and not os.environ.get("PREVIEW_NO_FAST_GI"):
@@ -113,22 +122,29 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
             scene.cycles.ao_distance = 1.2
         except Exception:
             pass
-    simple = light or bool(os.environ.get("PREVIEW_SIMPLE"))
+    simple = bool(os.environ.get("PREVIEW_SIMPLE"))
     if simple:
-        cap = 512 if light else 640
-        scale = cap / max(res_x, res_y)
-        if scale < 1:
-            res_x, res_y = int(res_x * scale), int(res_y * scale)
+        res_x, res_y = 640, int(640 * res_y / res_x)
     scene.render.resolution_x = res_x
     scene.render.resolution_y = res_y
+    scene.render.resolution_percentage = int(
+        os.environ.get("PREVIEW_RES_PCT", "100"))
     scene.render.film_transparent = False
+    # rodada 11: AgX washed saturated sampled colors (orange ->
+    # salmon, red 220,10,20 -> 214,67,58). Khronos PBR Neutral at
+    # -0.28 EV measured far closer on orange/red/blue/green samples
+    # (mean paint error 64 -> ~15) without blowing highlights.
+    # The approved dark-blue custom studio keeps AgX Punchy.
     try:
-        scene.view_settings.view_transform = "AgX"
-        scene.view_settings.look = (
-            "Punchy" if theme == "azul" else "Medium High Contrast")
+        scene.view_settings.view_transform = os.environ.get(
+            "PREVIEW_VIEW", "AgX" if theme == "azul"
+            else "Khronos PBR Neutral")
+        scene.view_settings.look = os.environ.get(
+            "PREVIEW_LOOK", "Punchy" if theme == "azul" else "None")
     except Exception:
         pass
-    scene.view_settings.exposure = 0.05 if theme == "azul" else 0.02
+    scene.view_settings.exposure = float(os.environ.get(
+        "PREVIEW_EXPOSURE", "0.05" if theme == "azul" else "-0.28"))
 
     # soft gradient world (light from above, gentle blue-grey below)
     world = bpy.data.worlds.new("EstudioWorld")
@@ -136,9 +152,6 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     world.use_nodes = True
     nt = world.node_tree
     bg = nt.nodes["Background"]
-    if light:
-        bg.inputs["Color"].default_value = (0.10, 0.17, 0.32, 1)
-        bg.inputs[1].default_value = 0.18
     grad = nt.nodes.new("ShaderNodeTexGradient")
     grad.gradient_type = "LINEAR"
     ramp = nt.nodes.new("ShaderNodeValToRGB")
@@ -148,14 +161,13 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
         ramp.color_ramp.elements[0].color = (0.001, 0.006, 0.035, 1)
         ramp.color_ramp.elements[1].color = (0.002, 0.025, 0.12, 1)
     else:
-        ramp.color_ramp.elements[0].color = (0.10, 0.17, 0.32, 1)
-        ramp.color_ramp.elements[1].color = (0.55, 0.62, 0.78, 1)
+        ramp.color_ramp.elements[0].color = (0.07, 0.12, 0.24, 1)
+        ramp.color_ramp.elements[1].color = (0.42, 0.50, 0.66, 1)
     coord = nt.nodes.new("ShaderNodeTexCoord")
-    if not light:
-        nt.links.new(coord.outputs["Generated"], grad.inputs["Vector"])
-        nt.links.new(grad.outputs["Color"], ramp.inputs["Fac"])
-        nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
-        bg.inputs[1].default_value = 0.40 if theme == "azul" else 0.38
+    nt.links.new(coord.outputs["Generated"], grad.inputs["Vector"])
+    nt.links.new(grad.outputs["Color"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
+    bg.inputs[1].default_value = 0.40 if theme == "azul" else 0.38
 
     lo, hi = _bounds()
     center = (lo + hi) / 2
@@ -167,41 +179,35 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     bm.use_nodes = True
     bsdf = bm.node_tree.nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = (
-        (0.0, 0.001, 0.006, 1) if theme == "azul" else (0.13, 0.20, 0.34, 1))
+        (0.0, 0.001, 0.006, 1) if theme == "azul" else (0.09, 0.15, 0.27, 1))
     bsdf.inputs["Roughness"].default_value = 0.55 if theme == "azul" else 0.95
     backdrop = _cyclorama(center, size * 2.6, lo.z - 0.002, bm)
-    if light:
-        # SUN fica "fora" do estudio: sem isto o fundo faz sombra
-        # em tudo e a previa sai preta.
-        backdrop.visible_shadow = False
     # glossy studio floor disc: soft reflection of the model
     fm = bpy.data.materials.new("EstudioChao")
     fm.use_nodes = True
     fbsdf = fm.node_tree.nodes["Principled BSDF"]
     fbsdf.inputs["Base Color"].default_value = (
         (0.001, 0.004, 0.024, 1) if theme == "azul"
-        else (0.13, 0.20, 0.34, 1))
+        else (0.09, 0.15, 0.27, 1))
     fbsdf.inputs["Roughness"].default_value = float(
         os.environ.get("PREVIEW_FLOOR_ROUGH",
-                       "0.95" if light else
-                       "0.06" if theme == "azul" else "0.48"))
-    if theme == "azul" and not light:  # mirrored floor
+                       # rodada 12: 0.06 -> 0.15 azul, reflexo levemente mais
+        # suave e render mais barato, mesmo visual
+        "0.15" if theme == "azul" else "0.48"))
+    if theme == "azul":  # mirrored floor like the illustration
         fbsdf.inputs["Metallic"].default_value = 0.85
-    if not light:
-        try:
-            fbsdf.inputs["Coat Weight"].default_value = (
-                1.0 if theme == "azul" else 0.22)
-            fbsdf.inputs["Coat Roughness"].default_value = (
-                0.03 if theme == "azul" else 0.12)
-        except Exception:
-            pass
+    try:
+        fbsdf.inputs["Coat Weight"].default_value = (
+            1.0 if theme == "azul" else 0.22)
+        fbsdf.inputs["Coat Roughness"].default_value = (
+            0.03 if theme == "azul" else 0.12)
+    except Exception:
+        pass
     bpy.ops.mesh.primitive_circle_add(
         radius=size * 2.3, vertices=32, fill_type="NGON",
         location=(center.x, center.y, lo.z + 0.001))
     floor = bpy.context.active_object
     floor.name = "EstudioChao"
-    if light:
-        floor.visible_shadow = False
     floor.data.materials.append(fm)
 
     # contact shadow: soft dark disc grounding the model
@@ -259,30 +265,20 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
         specs = [
             (Vector((size * 1.4, -size * 1.6, size * 1.8)), 700,
              size * 1.6, (1.0, 0.96, 0.90)),
-            (Vector((-size * 1.7, -size * 1.1, size * 0.8)), 190,
-             size * 1.8, (0.82, 0.90, 1.0)),
+            (Vector((-size * 1.7, -size * 1.1, size * 0.8)), 170,
+             size * 1.8, (0.90, 0.94, 1.0)),
             (Vector((size * 0.2, size * 1.8, size * 1.6)), 560,
              size * 1.2, (0.90, 0.95, 1.0)),
             (Vector((-size * 1.9, -size * 0.4, size * 0.55)), 150,
              size * 0.9, (1.0, 0.72, 0.42)),
         ]
-    if light:
-        specs = specs[:2]
     for offset, energy, lsize, lcolor in specs:
-        # Luz SUN no leve: direta/deterministica, 1 sample ja sai
-        # limpo (area light com 1 sample vira ruido puro).
-        bpy.ops.object.light_add(
-            type="SUN" if light else "AREA",
-            location=center + offset)
+        bpy.ops.object.light_add(type="AREA", location=center + offset)
         light = bpy.context.active_object
-        light.data.energy = (4.5 if energy > 300 else 1.6) if light \
-            else energy * (size / 2.2) ** 2
+        light.data.energy = energy * (size / 2.2) ** 2
         light.data.color = lcolor
-        if light:
-            light.data.angle = 0.02
-        else:
-            light.data.shape = "DISK"
-            light.data.size = lsize
+        light.data.shape = "DISK"
+        light.data.size = lsize
         light.rotation_euler = (center - light.location).to_track_quat(
             "-Z", "Y").to_euler()
         lights.append(light)

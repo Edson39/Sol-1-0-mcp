@@ -53,7 +53,7 @@ _kind_mat = {"madeira": "wood", "metal": "metal",
              "plastico": "plastic"}.get(_material, "plastic")
 
 # texture kind per role, by model type
-if tipo in ("carro", "moto", "bicicleta", "aviao", "caminhao", "trem", "helicoptero", "foguete"):
+if tipo in ("carro", "moto", "bicicleta", "aviao", "caminhao", "trem", "helicoptero", "foguete", "drone", "navio", "controle", "celular"):
     _kinds = {"principal": "paint", "secundaria": "plastic",
               "detalhe": "metal", "extra": "plastic",
               "topo": "paint", "meio": "paint", "base": "plastic"}
@@ -80,6 +80,14 @@ elif tipo in ("sofa", "tenis"):
     _kinds = {"principal": "fabric", "secundaria": "fabric",
               "detalhe": "fabric", "extra": "fabric",
               "topo": "fabric", "meio": "fabric", "base": "rubber"}
+elif tipo in ("mesa", "luminaria"):
+    _kinds = {"principal": "wood", "secundaria": "wood",
+              "detalhe": "plastic", "extra": "fabric",
+              "topo": "wood", "meio": "wood", "base": "wood"}
+elif tipo == "predio":
+    _kinds = {"principal": "plaster", "secundaria": "glass",
+              "detalhe": "wood", "extra": "plastic",
+              "topo": "plaster", "meio": "plaster", "base": "plaster"}
 elif tipo in ("cadeira", "guitarra", "barco"):
     _k = "wood" if _material == "madeira" else _kind_mat
     _kinds = {"principal": _k, "secundaria": _k, "detalhe": _k,
@@ -91,7 +99,7 @@ else:  # objeto generico: follow the detected material
 
 PRINCIPAL = mat("Principal", col("principal", (0.5, 0.1, 0.1)),
                 0.28 if tipo == "carro" else _rough,
-                0.35 if tipo == "carro" else _metal,
+                0.05 if tipo == "carro" else _metal,
                 _kinds["principal"], 2.0)
 SECUNDARIA = mat("Secundaria", col("secundaria", (0.1, 0.1, 0.12)), 0.5,
                  0.0, _kinds["secundaria"], 2.0)
@@ -141,10 +149,16 @@ def _is_yellow(rgb):
 
 # "custom" café-racer style (site illustration): explicit estilo, or a
 # blue bike with yellow accents. The approved common moto is untouched.
+_custom_props = (not MED or (
+    (MED.get("tanque", {}) or {}).get("h", 0) >= 0.34
+    and (MED.get("roda_diam_frac") or 0.30) <= 0.29))
 CUSTOM = tipo == "moto" and (
     SUB == "custom" or
     COLORS.get("estilo") == "custom" or DET.get("estilo") == "custom" or (
-        (_is_blue(PEC.get("tanque", ())) or _is_blue(col("principal", (0, 0, 0))))
+        # blue+yellow alone is not custom: a blue street bike with a
+        # yellow stripe/amber indicators must stay street (rodada 8)
+        _custom_props
+        and (_is_blue(PEC.get("tanque", ())) or _is_blue(col("principal", (0, 0, 0))))
         and any(_is_yellow(c) for c in (
             PEC.get("faixa", ()), col("extra", (0, 0, 0)),
             col("secundaria", (0, 0, 0)), col("detalhe", (0, 0, 0))))))
@@ -159,6 +173,15 @@ def pmat(name, key, kind, fallback_mat, rough=0.45, metallic=0.0):
     if key in PEC:
         return mat(name, tuple(PEC[key]), rough, metallic, kind, 2.0)
     return fallback_mat
+
+
+def shade_mat(name, key, factor, kind, fallback_rgb, rough=0.5, metallic=0.0):
+    """Darker/lighter shade of a sampled piece color (rodada 14:
+    cargo ribs, train doors, bus skirt were borrowing SECUNDARIA,
+    which sampled as the cab/stripe colour and painted them red)."""
+    rgb = tuple(PEC.get(key) or fallback_rgb)
+    return mat(name, tuple(min(1.0, c * factor) for c in rgb[:3]),
+               rough, metallic, kind, 2.0)
 
 
 PADRAO_M = (mat("PadraoCor", tuple(PEC.get("padrao") or DET.get("padrao_cor")),
@@ -176,6 +199,27 @@ def padrao_flancos(x0, x1, y, z0, z1):
     # vertical bands on vehicles are windows/doors, not paint stripes
     if PADRAO == "listras_v" and tipo in ("carro", "moto", "aviao", "barco", "caminhao", "trem", "helicoptero"):
         return
+    # spots on a vehicle flank are windows/wheels/shadow, not paint
+    # (rodada 10: blue SUV / green pickup got dalmatian spots)
+    if PADRAO == "manchas" and tipo in ("carro", "moto", "aviao", "barco", "caminhao", "trem", "helicoptero"):
+        return
+    if PADRAO == "listras_h" and tipo == "animal":
+        return  # belly/leg banding, not coat stripes
+    # rodada 14: horizontal bands on vehicles are window/beltline/
+    # livery already modelled per piece -- transferring them painted
+    # 3 fake stripes over the SUV flank, the truck cargo box and
+    # the train wagon (white train built red). Truck/train/bus
+    # livery is faixa+windows+doors, never a generic pattern.
+    if PADRAO == "listras_h" and tipo in ("carro", "moto", "aviao", "barco",
+                                          "caminhao", "trem", "helicoptero"):
+        return
+    if tipo in ("caminhao", "trem"):
+        return
+    if PADRAO == "dois_tons" and tipo in ("caminhao", "trem"):
+        return  # cargo/cab or stripe split, not a flank band
+    if PADRAO == "dois_tons" and tipo == "animal":
+        return  # belly ellipsoid already carries the second tone;
+        # the flank box read as a wooden plank on the dog (rodada 10)
     if PADRAO.startswith("listras") and DET.get("padrao_intensidade", 1) < 0.6:
         return
     for sy in (y, -y):
@@ -367,14 +411,28 @@ _LOFT_RING = [(0.0, 0.965), (0.42, 1.0), (0.78, 0.90), (0.97, 0.68),
               (-1.0, 0.50), (-0.97, 0.68), (-0.78, 0.90), (-0.42, 1.0)]
 
 
-def loft_x(name, sections, material, bevel=0.010, angle=40):
+# sharper mid-poly ring (rodada 8): straight facets, hard shoulder
+# break and waist crease like the reference, less inflated/round
+# rodada 14: harder mid-poly ring -- flatter top deck, straight
+# shoulder facet, vertical flank, tucked waist (the street tank
+# still read softer/rounder than the reference)
+# rodada 15: harder still -- narrow flat deck, straight shoulder
+# facet to a vertical flank, sharp waist tuck (reference mid-poly
+# breaks; the rodada-14 ring still shaded soft)
+_LOFT_RING_FACET = [(0.0, 0.93), (0.50, 1.0), (0.90, 0.84), (1.0, 0.52),
+                    (0.98, 0.34), (0.80, 0.14), (0.46, 0.02), (0.0, 0.0),
+                    (-0.46, 0.02), (-0.80, 0.14), (-0.98, 0.34),
+                    (-1.0, 0.52), (-0.90, 0.84), (-0.50, 1.0)]
+
+
+def loft_x(name, sections, material, bevel=0.010, angle=40, ring=None):
     """Sculpted bodywork lofted along X. sections = [(x, z_top, z_bot,
     half_width), ...] rear->front (or any order); the surface flows
     continuously through the sections (tank shoulder curving down
     into the side shroud), faceted mid-poly, with real volume.
     This is a solid part, not a relief plate."""
     verts, faces = [], []
-    ring = _LOFT_RING
+    ring = ring or _LOFT_RING
     n = len(ring)
     for x, zt, zb, hw in sections:
         for yf, zf in ring:
@@ -488,6 +546,26 @@ def flat_panel(name, points_xy, z, thick, material, bevel=0.015):
     return _finish(o, material, angle=55)
 
 
+def front_panel(name, points_yz, x, thick, material, bevel=0.008):
+    """Angular panel in the YZ plane extruded along X: faceted
+    headlight mask/lens as seen from the front, real thickness."""
+    pts = list(points_yz)
+    verts = [(x - thick / 2, y, z) for y, z in pts] + \
+            [(x + thick / 2, y, z) for y, z in pts]
+    n = len(pts)
+    faces = [tuple(reversed(range(n))), tuple(range(n, 2 * n))]
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append((i, j, n + j, n + i))
+    ys = [q[0] for q in pts]; zs = [q[1] for q in pts]
+    sy = max(max(ys) - min(ys), 1e-6); sz = max(max(zs) - min(zs), 1e-6)
+    uvs = [((verts[i][1] - min(ys)) / sy, (verts[i][2] - min(zs)) / sz)
+           for f in faces for i in f]
+    o = ensure_outward(mesh_obj(name, verts, faces, uvs))
+    _bevel(o, bevel, segments=2)
+    return _finish(o, material, angle=32)
+
+
 def lathe(name, loc, prof_rz, material, rot=(0, 0, 0), segments=32):
     """Surface of revolution from (radius, z) points: muffler, lamp,
     bottle-like tank ends, vase, helmet dome."""
@@ -530,16 +608,39 @@ def build_carro():
     # proportions measured from the photo (wheelbase, wheel size,
     # cabin position/height, hood height); defaults = old fixed sizes
     L = 2.3
-    H = clamp(L / MED.get("aspect", 1.9), 0.95, 1.35) if MED else 1.09
+    # rodada 11: drawn/3-4 aspects made every car tall and boxy
+    # (H up to 1.35 on L=2.3); real L/H is ~2.9 sedan, ~2.4 SUV.
+    # Follow the photo aspect but cap height by subtype.
+    _hcap = {"esportivo": 0.82, "suv": 0.90, "picape": 1.00,
+             "hatch": 0.96}.get(SUB, 0.92)
+    H = clamp(L / max(MED.get("aspect", 2.35), 1.6), 0.80, _hcap) \
+        if MED else min(1.02, _hcap)
     X = lambda f: (f - 0.5) * L
     Z = lambda y: (1 - y) * H
-    body = pmat("CarroceriaCor", "carroceria", "paint", PRINCIPAL, 0.28, 0.35)
-    roof_m = pmat("TetoCor", "teto", "paint", body, 0.28, 0.35)
+    body = pmat("CarroceriaCor", "carroceria", "paint", PRINCIPAL, 0.28, 0.05)
+    roof_m = pmat("TetoCor", "teto", "paint", body, 0.28, 0.05)
     glass = pmat("VidroCor", "vidro", "glass", VIDRO, 0.08, 0.6)
     bumper = pmat("ParaChoqueCor", "parachoque", "plastic", SECUNDARIA, 0.6)
     head_m = pmat("FarolCor", "farol", "glass", BRANCO, 0.2)
     tail_m = pmat("LanternaCor", "lanterna", "glass", VERMELHO, 0.22)
-    wr = clamp(MED.get("roda_dir", {}).get("diam_w", 0.23) * L / 2, 0.20, 0.34)
+    # rim/grille colors from the photo (black vs silver wheels)
+    aro_m = pmat("AroCor", "aro", "metal", CROMO, 0.3, 0.8)
+    grade_m = pmat("GradeCor", "grade", "plastic", ESCURA, 0.55)
+    # wheel radius per axle from measured diameter (min of the two
+    # axes: the dark cluster width inflates with shadow/arch)
+    def _wr(key):
+        d = MED.get(key, {}) or {}
+        if not d:
+            return 0.26
+        # SUV/pickup wheels read small = van (rodada 14): floor the
+        # radius higher for the tall subtypes
+        _lo = 0.27 if SUB in ("suv", "picape") else 0.19
+        return clamp(min(d.get("diam_w", 0.23) * L,
+                         d.get("diam_h", 0.35) * H) / 2, _lo, 0.34)
+    wr_f, wr_r = _wr("roda_dir"), _wr("roda_esq")
+    wr = (wr_f + wr_r) / 2
+    # ground clearance by subtype: SUV/pickup sit higher, sport lower
+    gc = {"suv": 0.075, "picape": 0.055, "esportivo": -0.015}.get(SUB, 0.0)
     wx_f = clamp(X(MED.get("roda_dir", {}).get("cx", 0.80)), 0.55, 0.92)
     wx_r = clamp(X(MED.get("roda_esq", {}).get("cx", 0.20)), -0.92, -0.55)
     cab_x0 = X(MED.get("cabine_x0", 0.26))
@@ -547,39 +648,91 @@ def build_carro():
     cab_cx = (cab_x0 + cab_x1) / 2
     cab_sx = max(0.30, (cab_x1 - cab_x0) / 2)
     roof_z = Z(MED.get("teto_y", 0.04))
+    # sport cabin sits lower than the bbox top suggests (wing/mirror
+    # set the top); SUV/pickup keep the tall glasshouse
+    if SUB == "esportivo":
+        roof_z *= 0.90
     hood_z = Z(MED.get("capo_y", 0.42))
     body_top = max(hood_z, roof_z * 0.62)
     # one flowing side silhouette: nose, hood, beltline, trunk, tail
+    # rodada 15: SUV read boxy (vertical tail, slab nose, square
+    # shoulders); slope both ends and round the shoulder taper
+    _suv = SUB == "suv"
     profile("Carroceria", [
-        (-L / 2 + 0.06, 0.16), (-L / 2 + 0.02, body_top * 0.72),
-        (-L / 2 + 0.10, body_top * 0.98), (cab_x0 - 0.18, body_top),
+        (-L / 2 + (0.10 if _suv else 0.06), 0.16),
+        (-L / 2 + (0.03 if _suv else 0.02), body_top * (0.60 if _suv else 0.70)),
+        (-L / 2 + (0.17 if _suv else 0.12), body_top * (0.90 if _suv else 0.94)),
+        (cab_x0 - 0.18, body_top),
         (cab_x1 + 0.10, body_top * 0.99), (wx_f + 0.28, hood_z),
-        (L / 2 - 0.10, hood_z * 0.82), (L / 2 - 0.02, hood_z * 0.55),
-        (L / 2 - 0.06, 0.18), (wx_f, 0.10), (0.0, 0.08), (wx_r, 0.10),
-    ], 0.46, body, bevel=0.045, taper=0.86)
+        (L / 2 - (0.15 if _suv else 0.10), hood_z * (0.70 if _suv else 0.78)),
+        (L / 2 - 0.02, hood_z * (0.44 if _suv else 0.52)),
+        (L / 2 - 0.06, 0.18 + gc), (wx_f, 0.10 + gc), (0.0, 0.08 + gc),
+        (wx_r, 0.10 + gc),
+    ], 0.44, body, bevel=0.062 if _suv else 0.045,
+        taper=0.78 if _suv else 0.84)
+    # faceted character line + lower door sculpt (mid-poly finish
+    # like the moto street, rodada 10): a crease ribbon hugging each
+    # flank from headlight to tail light, darker shade of the paint
+    _body_rgb = tuple(PEC.get("carroceria") or col("principal", (0.5, 0.1, 0.1)))
+    crease_m = mat("VincoCarro", tuple(c * 0.55 for c in _body_rgb),
+                   0.35, 0.05, "paint", 2.0)
+    for _sgn in (1, -1):
+        flank_ribbon("VincoLateral",
+                     [(L / 2 - 0.16, hood_z - 0.16, 0.030),
+                      (cab_x1 - 0.05, body_top - 0.13, 0.036),
+                      (cab_cx, body_top - 0.11, 0.036),
+                      (cab_x0 + 0.05, body_top - 0.13, 0.036),
+                      (-L / 2 + 0.16, body_top - 0.16, 0.030)],
+                     lambda x, z: 0.442, crease_m, sgn=_sgn, thick=0.010)
+        flank_ribbon("VincoBaixo",
+                     [(wx_f - 0.30, 0.30 + gc, 0.05),
+                      (0.0, 0.26 + gc, 0.06),
+                      (wx_r + 0.30, 0.30 + gc, 0.05)],
+                     lambda x, z: 0.438, crease_m, sgn=_sgn, thick=0.008)
     cab_h = max(0.18, (roof_z - body_top) / 2)
     # glasshouse: sloped windshield + curved roof line + sloped rear
+    # SUV glasshouse slopes down to the tail + thick D-pillar in body
+    # color: a flat roof to a vertical tail read as a van (rodada 11)
+    # SUV glasshouse ends well before the tail with a thick body-
+    # colour D-pillar and a sloping roof (rodada 14: glass to the
+    # tail + flat roof read as a van)
+    _cab_x0_g = cab_x0 + (0.24 if SUB == "suv" else 0.0)
+    _rear_top = _cab_x0_g + (0.20 if SUB == "suv" else 0.10)
+    _rear_roof_z = roof_z - (0.17 if SUB == "suv" else 0.10)
     profile("Cabine", [
-        (cab_x0 - 0.06, body_top - 0.04), (cab_x0 + 0.10, roof_z - 0.10),
+        (_cab_x0_g - 0.06, body_top - 0.04), (_rear_top, _rear_roof_z),
         (cab_cx - cab_sx * 0.35, roof_z), (cab_cx + cab_sx * 0.42, roof_z - 0.02),
         (cab_x1 + 0.02, body_top + cab_h * 0.35), (cab_x1 - 0.08, body_top - 0.04),
         (cab_cx, body_top - 0.10),
-    ], 0.38, glass, bevel=0.04, taper=0.80)
-    soft_box("Teto", (cab_cx, 0, roof_z - 0.035), (cab_sx * 0.78, 0.32, 0.026), roof_m)
+    ], 0.36, glass, bevel=0.055 if SUB == "suv" else 0.04,
+        taper=0.75 if SUB == "suv" else 0.80)
+    _roof_cx = cab_cx + (0.10 if SUB == "suv" else 0.0)
+    soft_box("Teto", (_roof_cx, 0, roof_z - 0.035),
+             (cab_sx * (0.62 if SUB == "suv" else 0.78), 0.30, 0.026), roof_m,
+             rot=(0, math.radians(5.0 if SUB == "suv" else 0), 0))
+    if SUB == "suv":
+        for sy in (0.365, -0.365):
+            box("ColunaD", (cab_x0 + 0.10, sy, body_top + cab_h * 0.72),
+                (0.24, 0.018, cab_h * 0.95), body, 0.012,
+                rot=(0, math.radians(-22), 0))
     for sy in (0.405, -0.405):
         box("Coluna", (cab_cx, sy, body_top + cab_h * 0.82), (0.035, 0.012, cab_h * 0.72), body, 0.01)
-        for dx in (cab_x1 - 0.05, cab_x0 + 0.05):
+        _door_xs = ((cab_x1 - 0.05, cab_x0 + 0.05) if SUB == "esportivo"
+                    else (cab_x1 - 0.05, cab_cx, cab_x0 + 0.05))
+        for dx in _door_xs:
             box("LinhaPorta", (dx, sy * 1.14, body_top * 0.62), (0.012, 0.008, body_top * 0.32), ESCURA, 0.004)
-        box("LinhaPortaBase", (cab_cx, sy * 1.14, 0.24), (cab_sx * 0.8, 0.008, 0.012), ESCURA, 0.004)
-        for dx in (cab_cx + cab_sx * 0.45, cab_cx - cab_sx * 0.55):
+        box("LinhaPortaBase", (cab_cx, sy * 1.14, 0.24 + gc), (cab_sx * 0.8, 0.008, 0.012), ESCURA, 0.004)
+        _handle_xs = ((cab_cx - cab_sx * 0.45,) if SUB == "esportivo"
+                      else (cab_cx + cab_sx * 0.45, cab_cx - cab_sx * 0.55))
+        for dx in _handle_xs:
             box("MacanetaBolso", (dx, sy * 1.145, body_top - 0.06), (0.085, 0.01, 0.03), ESCURA, 0.01)
             box("Macaneta", (dx, sy * 1.16, body_top - 0.055), (0.065, 0.014, 0.016), CROMO, 0.008)
         box("FrisoLateral", (0, sy * 1.15, 0.34), (0.85, 0.01, 0.025), CROMO, 0.008)
-    for sx in (wx_f, wx_r):
+    for sx, wr in ((wx_f, wr_f), (wx_r, wr_r)):
         for sy in (0.44, -0.44):
             # wheel-arch lip with thickness, hugging the tire
             arc_panel("ArcoRoda", (sx, sy * 1.06, wr), wr + 0.035, 0.055, 0.03,
-                      -12, 192, body)
+                      -12, 192, ESCURA if SUB in ("suv", "picape") else body)
             # low-profile tire: thinner sidewall, wider tread band
             torus("PneuCarro", (sx, sy, wr), wr - 0.045, 0.052, ESCURA,
                   (math.radians(90), 0, 0))
@@ -592,13 +745,13 @@ def build_carro():
                         rot=(0, -a + (0.3 if i % 2 else -0.3), 0))
             cyl("DiscoRoda", (sx, sy, wr), wr * 0.62, 0.10, ESCURA,
                 (math.radians(90), 0, 0))
-            torus("Aro", (sx, sy * 1.14, wr), wr * 0.58, 0.026, CROMO, (math.radians(90), 0, 0))
+            torus("Aro", (sx, sy * 1.14, wr), wr * 0.58, 0.026, aro_m, (math.radians(90), 0, 0))
             nsp = 5 if DET.get("roda_tipo", "liga") == "liga" else 10
             for i in range(nsp):
                 a = i * math.radians(360 / nsp)
                 soft_box("Raio", (sx + math.cos(a) * wr * 0.3, sy * 1.14,
                                   wr + math.sin(a) * wr * 0.3),
-                         (wr * 0.3, 0.02, 0.03 if nsp == 5 else 0.013), CROMO,
+                         (wr * 0.3, 0.02, 0.03 if nsp == 5 else 0.013), aro_m,
                          rot=(0, -a, 0))
             cyl("Cubo", (sx, sy * 1.14, wr), 0.045, 0.05, ESCURA, (math.radians(90), 0, 0))
             for i in range(5):  # lug nuts + center cap
@@ -608,26 +761,59 @@ def build_carro():
                     0.011, 0.02, CROMO, (math.radians(90), 0, 0))
             cyl("CalotaCentro", (sx, sy * 1.18, wr), 0.02, 0.018, body,
                 (math.radians(90), 0, 0))
+    # headlight shape from the photo: elongated slit (sport/modern),
+    # round (classic), or trapezoidal housing
+    _farol_forma = DET.get("farol_forma", "trapezoidal")
+    _lens = {"alongado": (0.022, 0.125, 0.034),
+             "redondo": (0.026, 0.062, 0.062)}.get(_farol_forma,
+                                                   (0.024, 0.096, 0.056))
+    _smoked = mat("FarolFume", (0.05, 0.07, 0.10), 0.12, 0.1, "glass", 2.0)
     for sy in (0.28, -0.28):
-        # dark housing sunk into the nose, lens nearly flush (the old
-        # protruding spheres read as eyeballs)
+        # rodada 15: twin round reflectors on a bright lens read as
+        # eyes from the front. Smoked elongated lens sunk into the
+        # nose, one projector on the outer third, DRL strip along
+        # the top edge running into the grille. Round classic
+        # headlights keep a single round lens (that IS the shape).
         soft_box("FarolCaixa", (L / 2 - 0.10, sy, hood_z - 0.105),
-                 (0.04, 0.108, 0.064), ESCURA)
-        sphere("Farol", (L / 2 - 0.075, sy, hood_z - 0.105),
-               (0.024, 0.096, 0.056), head_m)
-        for dy in (0.045, -0.045):
-            cyl("RefletorFarol", (L / 2 - 0.045, sy + dy, hood_z - 0.10),
-                0.028, 0.02, CROMO, (0, math.radians(90), 0))
-            sphere("LenteFarol", (L / 2 - 0.034, sy + dy, hood_z - 0.10),
-                   (0.012, 0.021, 0.021), VIDRO)
-        box("LedFarol", (L / 2 - 0.038, sy, hood_z - 0.042),
-            (0.012, 0.085, 0.010), BRANCO, 0.005)
+                 (0.04, _lens[1] + 0.016, _lens[2] + 0.012), ESCURA)
+        if _farol_forma == "redondo":
+            sphere("Farol", (L / 2 - 0.075, sy, hood_z - 0.105),
+                   _lens, head_m)
+            cyl("RefletorFarol", (L / 2 - 0.045, sy, hood_z - 0.10),
+                0.030, 0.02, CROMO, (0, math.radians(90), 0))
+        else:
+            sphere("Farol", (L / 2 - 0.080, sy, hood_z - 0.105),
+                   (0.020, _lens[1] + 0.018, _lens[2] * 0.72), _smoked)
+            _sgn = 1 if sy > 0 else -1
+            cyl("ProjetorFarol", (L / 2 - 0.052, sy + _sgn * 0.055,
+                                  hood_z - 0.108),
+                0.024, 0.018, CROMO, (0, math.radians(90), 0))
+            sphere("LenteProjetor", (L / 2 - 0.042, sy + _sgn * 0.055,
+                                     hood_z - 0.108),
+                   (0.010, 0.017, 0.017), VIDRO)
+            box("LedFarol", (L / 2 - 0.046, sy - _sgn * 0.012,
+                             hood_z - 0.058),
+                (0.010, _lens[1] + 0.030, 0.011), BRANCO, 0.004)
         sphere("Seta", (L / 2 - 0.07, sy * 1.42, hood_z - 0.10),
                (0.032, 0.038, 0.042), AMBAR)
         soft_box("Lanterna", (-L / 2 + 0.04, sy, body_top - 0.12), (0.045, 0.13, 0.07), tail_m)
-    box("Grade", (L / 2 - 0.05, 0, hood_z - 0.26), (0.05, 0.30, 0.11), ESCURA, 0.03)
-    for dz in (-0.05, 0.0, 0.05):
-        box("GradeFilete", (L / 2 - 0.02, 0, hood_z - 0.26 + dz), (0.02, 0.28, 0.014), CROMO, 0.006)
+    # grille follows the photo/subtype: tall barred grille on
+    # SUV/pickup, low wide intake on sport, slim slot otherwise;
+    # skipped when the photo shows no dark grille mass
+    if SUB in ("suv", "picape"):
+        box("Grade", (L / 2 - 0.05, 0, hood_z - 0.22), (0.05, 0.30, 0.11), grade_m, 0.03)
+        for dz in (-0.06, 0.0, 0.06):
+            box("GradeFilete", (L / 2 - 0.02, 0, hood_z - 0.22 + dz), (0.02, 0.28, 0.016), aro_m, 0.006)
+        box("ProtetorCarter", (L / 2 - 0.10, 0, 0.13 + gc), (0.12, 0.30, 0.03), aro_m, 0.01,
+            rot=(0, math.radians(18), 0))
+    elif SUB == "esportivo":
+        box("Grade", (L / 2 - 0.04, 0, 0.20), (0.05, 0.38, 0.07), grade_m, 0.02)
+        for sy in (0.30, -0.30):
+            box("EntradaAr", (L / 2 - 0.05, sy, 0.30), (0.04, 0.10, 0.06), grade_m, 0.015)
+    elif DET.get("grade_presente", True):
+        box("Grade", (L / 2 - 0.05, 0, hood_z - 0.26), (0.05, 0.30, 0.11), grade_m, 0.03)
+        for dz in (-0.05, 0.0, 0.05):
+            box("GradeFilete", (L / 2 - 0.02, 0, hood_z - 0.26 + dz), (0.02, 0.28, 0.014), aro_m, 0.006)
     soft_box("ParaChoqueDianteiro", (L / 2 - 0.06, 0, 0.20), (0.08, 0.45, 0.075), bumper)
     soft_box("ParaChoqueTraseiro", (-L / 2 + 0.06, 0, 0.22), (0.08, 0.45, 0.075), bumper)
     box("PlacaDianteira", (L / 2 + 0.02, 0, 0.20), (0.012, 0.14, 0.045), BRANCO, 0.005)
@@ -663,7 +849,7 @@ def build_carro():
 
 
     # ---- subtype identity + detected pattern (rodada 4) ----
-    padrao_flancos(-L/2 + 0.18, L/2 - 0.18, 0.468, 0.20, body_top - 0.04)
+    padrao_flancos(-L/2 + 0.18, L/2 - 0.18, 0.448, 0.20, body_top - 0.04)
     if SUB == "picape":
         bed_x0, bed_x1 = -L/2 + 0.06, cab_x0 - 0.04
         bed_cx, bed_sx = (bed_x0 + bed_x1) / 2, (bed_x1 - bed_x0) / 2
@@ -679,6 +865,9 @@ def build_carro():
                 (bed_sx, 0.045, 0.018), ESCURA, 0.008)
         box("CacambaTampa", (bed_x0 + 0.02, 0, body_top + 0.075),
             (0.03, 0.42, 0.085), body, 0.02)
+        box("MacanetaTampa", (bed_x0 - 0.015, 0, body_top + 0.10),
+            (0.015, 0.09, 0.025), ESCURA, 0.006)
+        box("DegrauTampa", (bed_x0 - 0.05, 0, 0.20), (0.06, 0.30, 0.025), ESCURA, 0.008)
         box("VidroTraseiroCabine", (cab_x0 - 0.015, 0, body_top + cab_h * 0.95),
             (0.02, 0.30, cab_h * 0.62), glass, 0.01)
         for sy in (0.34, -0.34):  # roll bar behind the cab
@@ -688,15 +877,19 @@ def build_carro():
              (cab_x0 - 0.10, 0.34, body_top + cab_h * 1.55), 0.028, ESCURA)
     elif SUB == "suv":
         for sy in (0.24, -0.24):
-            tube("RackTeto", (cab_x0 + 0.08, sy, roof_z + 0.035),
-                 (cab_x1 - 0.08, sy, roof_z + 0.035), 0.022, ESCURA)
-            for dx in (cab_x0 + 0.14, cab_cx, cab_x1 - 0.14):
+            tube("RackTeto", (cab_x0 + 0.38, sy, roof_z + 0.022),
+                 (cab_x1 - 0.24, sy, roof_z + 0.022), 0.018, ESCURA)
+            for dx in (cab_x0 + 0.36, cab_cx + 0.08, cab_x1 - 0.22):
                 box("RackPe", (dx, sy, roof_z + 0.012), (0.035, 0.03, 0.022), ESCURA, 0.008)
             box("Estribo", (0, sy * 1.95, 0.17), (0.62, 0.045, 0.028), ESCURA, 0.01)
-        box("EstepeTraseiro", (-L/2 - 0.07, 0, body_top - 0.05),
-            (0.07, 0.30, 0.30), ESCURA, 0.05)
-        cyl("EstepeCapa", (-L/2 - 0.145, 0, body_top - 0.05), 0.24, 0.03,
-            body, (0, math.radians(90), 0))
+        # estepe = pneu de verdade (torus + cubo), nao placa/capa
+        # redonda chapada (rodada 15: lia placa na traseira)
+        torus("EstepeTraseiro", (-L/2 - 0.055, 0, body_top - 0.08),
+              0.155, 0.052, ESCURA, (0, math.radians(90), 0))
+        cyl("EstepeCubo", (-L/2 - 0.075, 0, body_top - 0.08), 0.085,
+            0.05, aro_m, (0, math.radians(90), 0))
+        cyl("EstepeCentro", (-L/2 - 0.105, 0, body_top - 0.08), 0.035,
+            0.03, ESCURA, (0, math.radians(90), 0))
     elif SUB == "hatch":
         profile("VidroTraseiroHatch", [(cab_x0 + 0.06, roof_z - 0.03),
                 (cab_x0 - 0.34, body_top + 0.10), (cab_x0 - 0.42, body_top - 0.02),
@@ -724,23 +917,28 @@ def build_carro():
 
 
 def build_cadeira():
-    # rounded-rect seat cushion on a frame, curved slatted back
-    soft_box("AssentoBase", (0, 0, 0.58), (0.45, 0.43, 0.055), SECUNDARIA, power=0.55)
-    soft_box("Assento", (0, -0.01, 0.65), (0.43, 0.41, 0.065), PRINCIPAL, power=0.6)
+    # rounded-rect seat on a frame, curved slatted back; seat/back/
+    # leg colors sampled per piece, back height from aspect (rodada 11)
+    assento_m = pmat("AssentoCor", "assento", "wood", PRINCIPAL, 0.65)
+    encosto_m = pmat("EncostoCor", "encosto", "wood", PRINCIPAL, 0.65)
+    pernas_m = pmat("PernasCadeiraCor", "pernas", "wood", SECUNDARIA, 0.7)
+    _back_f = clamp(0.62 / max(MED.get("aspect", 0.62), 0.3), 0.85, 1.18)
+    soft_box("AssentoBase", (0, 0, 0.58), (0.45, 0.43, 0.055), pernas_m, power=0.55)
+    soft_box("Assento", (0, -0.01, 0.65), (0.43, 0.41, 0.065), assento_m, power=0.6)
     # back posts curving back + three horizontal slats + top rail
     for sx in (0.38, -0.38):
-        tube("MontanteEncosto", (sx, 0.36, 0.58), (sx, 0.44, 1.05), 0.038, SECUNDARIA, r2=0.032)
-        tube("MontanteEncostoTopo", (sx, 0.44, 1.05), (sx, 0.47, 1.52), 0.032, SECUNDARIA, r2=0.027)
-        sphere("TopoMontante", (sx, 0.47, 1.54), (0.04, 0.04, 0.04), DETALHE)
-    for i, (zz, yy) in enumerate(((0.92, 0.415), (1.14, 0.445), (1.36, 0.465))):
+        tube("MontanteEncosto", (sx, 0.36, 0.58), (sx, 0.44, 0.58 + 0.47 * _back_f), 0.038, pernas_m, r2=0.032)
+        tube("MontanteEncostoTopo", (sx, 0.44, 0.58 + 0.47 * _back_f), (sx, 0.47, 0.58 + 0.94 * _back_f), 0.032, pernas_m, r2=0.027)
+        sphere("TopoMontante", (sx, 0.47, 0.60 + 0.94 * _back_f), (0.04, 0.04, 0.04), DETALHE)
+    for i, (zz, yy) in enumerate(((0.58 + 0.34 * _back_f, 0.415), (0.58 + 0.56 * _back_f, 0.445), (0.58 + 0.78 * _back_f, 0.465))):
         soft_box("RipinhaEncosto", (0, yy, zz), (0.39, 0.032, 0.085),
-                 PRINCIPAL if i != 1 else EXTRA, rot=(math.radians(-7), 0, 0), power=0.6)
-    soft_box("TraveTopo", (0, 0.475, 1.52), (0.41, 0.04, 0.055), SECUNDARIA, power=0.6)
+                 encosto_m if i != 1 else assento_m, rot=(math.radians(-7), 0, 0), power=0.6)
+    soft_box("TraveTopo", (0, 0.475, 0.58 + 0.94 * _back_f), (0.41, 0.04, 0.055), pernas_m, power=0.6)
     # splayed tapered legs + stretchers on all four sides + feet
     for sx in (1, -1):
         for sy in (1, -1):
             tube("Perna", (sx * 0.37, sy * 0.35, 0.58), (sx * 0.42, sy * 0.40, 0.03),
-                 0.042, SECUNDARIA, r2=0.027)
+                 0.042, pernas_m, r2=0.027)
             cyl("Pezinho", (sx * 0.42, sy * 0.40, 0.018), 0.045, 0.035, ESCURA)
     for sx in (0.40, -0.40):
         cyl("TravaLateral", (sx, 0, 0.22), 0.023, 0.74, DETALHE, (math.radians(90), 0, 0))
@@ -749,7 +947,7 @@ def build_cadeira():
     # seat stitching line
     for i in range(7):
         box("CosturaAssento", (-0.30 + i * 0.10, -0.36, 0.705),
-            (0.03, 0.008, 0.008), EXTRA, 0.003)
+            (0.03, 0.008, 0.008), encosto_m, 0.003)
 
 def build_animal():
     if SUB == "peixe":
@@ -762,8 +960,10 @@ def build_animal():
         corpo_m = pmat("CorpoCor", "corpo", "fur", PRINCIPAL, 0.8)
         barriga_m = pmat("BarrigaCor", "barriga", "fur", SECUNDARIA, 0.8)
         cabeca_m = pmat("CabecaCor", "cabeca", "fur", corpo_m, 0.8)
-        bico_m = mat("BicoCor", col("detalhe", (0.85, 0.35, 0.02)), 0.45,
-                     0.0, "plastic", 2.0)
+        bico_m = pmat("BicoCor", "bico", "plastic",
+                      mat("BicoPadrao", col("detalhe", (0.85, 0.35, 0.02)),
+                          0.45, 0.0, "plastic", 2.0), 0.45)
+        asa_m = pmat("AsaCor", "orelha", "fur", EXTRA, 0.8)
         # egg body tilted up, breast forward, head high
         sphere("CorpoAve", (0, 0, 0.78), (0.46, 0.36, 0.58), corpo_m)
         sphere("PeitoAve", (0.20, 0, 0.72), (0.34, 0.30, 0.46), barriga_m)
@@ -775,14 +975,14 @@ def build_animal():
              (0, math.radians(102), 0))
         for i in range(3):  # crest feathers
             cone("CristaAve", (0.16 - i * 0.07, 0, 1.72 + (0.05 if i == 1 else 0)),
-                 0.045, 0.30, EXTRA, (0, math.radians(-28 - i * 14), 0))
+                 0.045, 0.30, cabeca_m, (0, math.radians(-28 - i * 14), 0))
         for sy in (0.20, -0.20):
             sphere("OlhoAveBranco", (0.44, sy, 1.50), (0.055, 0.04, 0.055), BRANCO)
             sphere("OlhoAve", (0.48, sy * 1.05, 1.50), (0.032, 0.026, 0.032), ESCURA)
             # folded wing: flattened teardrop + feather grooves
             w = profile("AsaAve", [(0.28, 1.08), (-0.05, 1.14), (-0.42, 0.72),
                                    (-0.50, 0.42), (-0.12, 0.48), (0.24, 0.66)],
-                        0.035, EXTRA, bevel=0.02, taper=0.9)
+                        0.035, asa_m, bevel=0.02, taper=0.9)
             w.location.y = sy * 1.72
             for i in range(3):
                 tube("PenaAsa", (0.16 - i * 0.13, sy * 1.86, 0.98 - i * 0.10),
@@ -793,7 +993,7 @@ def build_animal():
             f = flat_panel("PenaRabo", [(-0.30, -0.045), (-0.95, -0.075),
                                         (-1.02, 0.0), (-0.95, 0.075),
                                         (-0.30, 0.045)], 0.52, 0.022,
-                           EXTRA if i % 2 else corpo_m, bevel=0.008)
+                           asa_m if i % 2 else corpo_m, bevel=0.008)
             f.rotation_euler = (a, math.radians(-16), 0)
         for sy in (0.15, -0.15):  # thin legs + toes
             cyl("PernaAve", (0.05, sy, 0.16), 0.028, 0.34, bico_m)
@@ -804,73 +1004,128 @@ def build_animal():
                  0.014, bico_m, r2=0.008)
         padrao_flancos(-0.38, 0.34, 0.365, 0.45, 1.12)
         return
-    # head size + coat colors measured from the photo
-    hs = clamp(MED.get("cabeca", {}).get("w", 0.34) / 0.34, 0.75, 1.4)
+    # proportions + coat colors measured from the photo (rodada 10):
+    # leg length, body length, head size/height, ear size, tail reach
+    # rodada 14: head blob includes ears/neck, so hs inflated the
+    # skull (big head + short legs read puppy/bear); cap it lower
+    # and let the legs carry more of the height
+    hs = clamp(MED.get("cabeca", {}).get("w", 0.34) / 0.36, 0.72, 1.12)
+    leg = clamp(MED.get("perna_frac", 0.30) / 0.28, 0.72, 1.50)
+    lx = clamp(MED.get("aspect", 1.45) / 1.45, 0.82, 1.22)
     corpo_m = pmat("CorpoCor", "corpo", "fur", PRINCIPAL, 0.8)
     barriga_m = pmat("BarrigaCor", "barriga", "fur", SECUNDARIA, 0.8)
     cabeca_m = pmat("CabecaCor", "cabeca", "fur", corpo_m, 0.8)
-    sphere("Corpo", (0, 0, 0.72), (0.62, 0.34, 0.34), corpo_m)
-    sphere("Peito", (0.42, 0, 0.74), (0.34, 0.30, 0.32), corpo_m)
-    sphere("PescocoAnimal", (0.58, 0, 0.92), (0.26, 0.24, 0.26), corpo_m)
-    sphere("Barriga", (0.02, 0, 0.58), (0.52, 0.30, 0.26), barriga_m)
-    # coat spots in secondary/extra colors on both flanks + back
-    for (px, py, pz, ps, pm) in ((-0.25, 0.27, 0.82, 0.16, EXTRA),
-                                 (0.18, -0.28, 0.78, 0.13, EXTRA),
-                                 (-0.05, 0.26, 0.62, 0.11, SECUNDARIA),
-                                 (0.30, 0.27, 0.90, 0.10, EXTRA),
-                                 (-0.38, -0.25, 0.70, 0.12, SECUNDARIA)):
-        sphere("Mancha", (px, py, pz), (ps, ps * 0.22, ps * 0.8), pm)
-    sphere("Cabeca", (0.72, 0, 0.98), (0.30 * hs, 0.28 * hs, 0.28 * hs), cabeca_m)
-    sphere("ManchaOlho", (0.84, 0.19, 1.08), (0.11, 0.07, 0.11), EXTRA)
-    sphere("Focinho", (0.72 + 0.26 * hs, 0, 0.88), (0.16 * hs, 0.15 * hs, 0.13 * hs), barriga_m)
-    sphere("Nariz", (1.12, 0, 0.92), (0.05, 0.06, 0.05), ESCURA)
-    box("Boca", (1.08, 0, 0.80), (0.03, 0.07, 0.012), ESCURA, 0.005)
-    sphere("Lingua", (1.06, 0, 0.75), (0.05, 0.035, 0.02), mat("Rosa", (0.75, 0.25, 0.35), 0.4))
+    orelha_m = pmat("OrelhaCor", "orelha", "fur", EXTRA, 0.8)
+    focinho_m = pmat("FocinhoCor", "focinho", "fur", barriga_m, 0.8)
+    pata_m = pmat("PataCor", "pata", "fur", barriga_m, 0.8)
+    rabo_m = pmat("RaboCor", "rabo", "fur", corpo_m, 0.8)
+    bz = 0.82 * leg            # body center height follows leg length
+    head_cy = MED.get("cabeca", {}).get("cy", 0.32)
+    hz = bz + clamp((0.40 - head_cy), -0.12, 0.30) * 0.9 + 0.24
+    hx = 0.72 * lx
+    # rodada 11: slimmer body/neck and a longer muzzle -- the round
+    # head + short snout + ears inside the head silhouette read bear
+    _fel = SUB == "felino"
+    sphere("Corpo", (0, 0, bz), (0.62 * lx, 0.27, 0.28), corpo_m)
+    sphere("Peito", (0.42 * lx, 0, bz + 0.02), (0.31, 0.24, 0.27), corpo_m)
+    tube("PescocoAnimal", (0.40 * lx, 0, bz + 0.08), (hx - 0.10, 0, hz - 0.06),
+         0.17, corpo_m, r2=0.145)
+    sphere("Barriga", (0.02, 0, bz - 0.12), (0.52 * lx, 0.235, 0.21), barriga_m)
+    # coat spots ONLY when the photo pattern is spots (rodada 10: a
+    # solid brown dog was getting fixed EXTRA-colored spots)
+    if PADRAO == "manchas":
+        for (px, py, pz, ps) in ((-0.25, 0.27, bz + 0.10, 0.16),
+                                 (0.18, -0.28, bz + 0.06, 0.13),
+                                 (-0.05, 0.26, bz - 0.10, 0.11),
+                                 (0.30, 0.27, bz + 0.18, 0.10),
+                                 (-0.38, -0.25, bz - 0.02, 0.12)):
+            sphere("Mancha", (px * lx, py, pz), (ps, ps * 0.22, ps * 0.8),
+                   PADRAO_M)
+    sphere("Cabeca", (hx, 0, hz),
+           ((0.26 if _fel else 0.29) * hs, (0.26 if _fel else 0.21) * hs,
+            0.24 * hs), cabeca_m)
+    if _fel:  # wide cheeks, short face
+        for sy in (0.17, -0.17):
+            sphere("BochechaFelino", (hx + 0.10, sy, hz - 0.10),
+                   (0.15 * hs, 0.10 * hs, 0.13 * hs), cabeca_m)
+    if PADRAO == "manchas":
+        sphere("ManchaOlho", (hx + 0.12, 0.19, hz + 0.10),
+               (0.11, 0.07, 0.11), PADRAO_M)
+    _mz = 0.20 if _fel else 0.30   # dog muzzle reaches further out
+    sphere("Focinho", (hx + _mz * hs, 0, hz - 0.10),
+           ((0.13 if _fel else 0.19) * hs, (0.16 if _fel else 0.12) * hs,
+            0.12 * hs), focinho_m)
+    if not _fel:  # tapered bridge from forehead to nose
+        tube("PonteFocinho", (hx + 0.16 * hs, 0, hz + 0.02),
+             (hx + 0.42 * hs, 0, hz - 0.05), 0.085 * hs, cabeca_m,
+             r2=0.062 * hs)
+        sphere("MandibulaCao", (hx + 0.30 * hs, 0, hz - 0.20),
+               (0.16 * hs, 0.10 * hs, 0.07 * hs), focinho_m)
+    sphere("Nariz", (hx + (_mz + 0.16) * hs, 0, hz - 0.06),
+           (0.05, 0.055, 0.045), ESCURA)
+    box("Boca", (hx + (_mz + 0.12) * hs, 0, hz - 0.18),
+        (0.03, 0.06, 0.012), ESCURA, 0.005)
+    if SUB != "felino":
+        sphere("Lingua", (hx + 0.40 * hs, 0, hz - 0.25), (0.055, 0.035, 0.02),
+               mat("Rosa", (0.75, 0.25, 0.35), 0.4))
+    ear_s = clamp(0.7 + DET.get("orelha_frac", 0.25), 0.75, 1.35)
+    if SUB == "felino":
+        ear_s = max(ear_s, 1.05)  # pointy ears are the signature
     for sy in (0.13, -0.13):
-        sphere("OlhoBranco", (0.93, sy, 1.06), (0.055, 0.05, 0.055), BRANCO)
-        sphere("Olho", (0.97, sy, 1.06), (0.032, 0.032, 0.032), ESCURA)
+        sphere("OlhoBranco", (hx + 0.21, sy, hz + 0.08), (0.055, 0.05, 0.055), BRANCO)
+        sphere("Olho", (hx + 0.25, sy, hz + 0.08), (0.032, 0.032, 0.032), ESCURA)
         if SUB == "felino":
-            ear = cone("Orelha", (0.62, sy * 1.2, 1.28), 0.095, 0.24, corpo_m,
+            ear = cone("Orelha", (hx - 0.10, sy * 1.2, hz + 0.30 * ear_s),
+                       0.095 * ear_s, 0.24 * ear_s, orelha_m,
                        (math.radians(14 if sy > 0 else -14), math.radians(-8), 0))
-            scale_about(ear, (0.62, sy * 1.2, 1.28), (1.0, 0.55, 1.0))
-            inner = cone("OrelhaInterna", (0.65, sy * 1.2, 1.26), 0.05, 0.15,
+            scale_about(ear, (hx - 0.10, sy * 1.2, hz + 0.30 * ear_s), (1.0, 0.55, 1.0))
+            inner = cone("OrelhaInterna", (hx - 0.07, sy * 1.2, hz + 0.28 * ear_s),
+                         0.05 * ear_s, 0.15 * ear_s,
                          mat("RosaClaro", (0.85, 0.55, 0.6), 0.6),
                          (math.radians(14 if sy > 0 else -14), math.radians(-8), 0))
-            scale_about(inner, (0.65, sy * 1.2, 1.26), (1.0, 0.4, 1.0))
-        else:  # cao: floppy ears hanging beside the head
-            sphere("OrelhaCaida", (0.60, sy * 1.85, 1.02),
-                   (0.13, 0.055, 0.24), EXTRA)
-            sphere("OrelhaCaidaPonta", (0.60, sy * 1.88, 0.82),
-                   (0.11, 0.05, 0.10), EXTRA)
-    if COLORS.get("collar", True):
-        torus("Coleira", (0.50, 0, 0.94), 0.24, 0.035, COLEIRA, (0, math.radians(90), 0))
-        sphere("Plaquinha", (0.52, 0, 0.68), (0.03, 0.05, 0.06), CROMO)
-    for sx in (0.38, -0.38):
+            scale_about(inner, (hx - 0.07, sy * 1.2, hz + 0.28 * ear_s), (1.0, 0.4, 1.0))
+        else:  # cao: floppy ears OUTSIDE the head silhouette, hanging
+            # low beside the cheeks (were embedded = bear, rodada 11)
+            sphere("OrelhaCaida", (hx - 0.13, sy * 1.85, hz - 0.04),
+                   (0.10, 0.042, 0.30 * ear_s), orelha_m)
+            sphere("OrelhaCaidaPonta", (hx - 0.12, sy * 1.88, hz - 0.30 * ear_s),
+                   (0.085, 0.04, 0.11), orelha_m)
+    # collar only when detected in the photo (was default-on)
+    if COLORS.get("collar", False):
+        torus("Coleira", (hx - 0.22, 0, hz - 0.04), 0.24, 0.035, COLEIRA,
+              (0, math.radians(90), 0))
+        sphere("Plaquinha", (hx - 0.20, 0, hz - 0.30), (0.03, 0.05, 0.06), CROMO)
+    for sx in (0.38 * lx, -0.38 * lx):
         for sy in (0.20, -0.20):
-            sphere("Coxa", (sx - (0.03 if sx < 0 else 0.0), sy, 0.48),
-                   (0.15, 0.11, 0.20), corpo_m)
-            cyl("Perna", (sx, sy, 0.24), 0.085, 0.48, corpo_m, r2=0.06)
-            sphere("Pata", (sx + 0.045, sy, 0.05), (0.115, 0.09, 0.05), barriga_m)
+            sphere("Coxa", (sx - (0.03 if sx < 0 else 0.0), sy, 0.58 * leg),
+                   (0.12, 0.085, 0.20 * leg), corpo_m)
+            cyl("Perna", (sx, sy, 0.30 * leg), 0.055, 0.60 * leg, corpo_m, r2=0.042)
+            sphere("Pata", (sx + 0.05, sy, 0.04), (0.11, 0.065, 0.04), pata_m)
             for i in range(3):
                 cone("Garra", (sx + 0.15, sy + (i - 1) * 0.045, 0.035), 0.014, 0.05,
                      BRANCO, (0, math.radians(100), 0))
-    tube("Rabo", (-0.52, 0, 0.82), (-0.88, 0, 1.04), 0.062, corpo_m, r2=0.038)
-    sphere("PontaRabo", (-0.90, 0, 1.05), (0.055, 0.055, 0.055), barriga_m)
-
-
-    padrao_flancos(-0.52, 0.48, 0.345, 0.48, 0.98)
+    # tail reach/height from the photo (rabo_topo_y: 0 = tip at top)
+    tail_h = clamp(1.15 - MED.get("rabo_topo_y", 0.25), 0.55, 1.25)
+    if SUB != "felino":
+        tube("Rabo", (-0.52 * lx, 0, bz + 0.10),
+             (-0.88 * lx, 0, bz + 0.32 * tail_h), 0.062, rabo_m, r2=0.038)
+        sphere("PontaRabo", (-0.90 * lx, 0, bz + 0.33 * tail_h),
+               (0.055, 0.055, 0.055), pata_m)
+    padrao_flancos(-0.52 * lx, 0.48 * lx, 0.278, bz - 0.22, bz + 0.24)
     if SUB == "felino":
         for sy in (0.16, -0.16):  # whiskers
             for dz in (-0.035, 0.0, 0.035):
-                tube("Bigode", (1.02, sy * 0.55, 0.90 + dz),
-                     (1.22, sy * 1.9, 0.88 + dz * 1.8), 0.005, BRANCO)
-        # long tail curving up with a dark tip
-        pts = [(-0.58, 0, 0.86), (-0.92, 0, 0.98), (-1.12, 0, 1.24),
-               (-1.16, 0, 1.52)]
+                tube("Bigode", (hx + 0.30, sy * 0.55, hz - 0.08 + dz),
+                     (hx + 0.50, sy * 1.9, hz - 0.10 + dz * 1.8), 0.005, BRANCO)
+        # long tail curving up, height from the photo, striped tip
+        pts = [(-0.58 * lx, 0, bz + 0.14), (-0.92 * lx, 0, bz + 0.26),
+               (-1.12 * lx, 0, bz + 0.52 * tail_h),
+               (-1.16 * lx, 0, bz + 0.80 * tail_h)]
         for i in range(len(pts) - 1):
             tube("RaboFelino", pts[i], pts[i + 1], 0.045 - i * 0.007,
-                 corpo_m, r2=0.038 - i * 0.007)
-        sphere("PontaRaboFelino", pts[-1], (0.05, 0.05, 0.07), EXTRA)
+                 rabo_m, r2=0.038 - i * 0.007)
+        sphere("PontaRaboFelino", pts[-1], (0.05, 0.05, 0.07),
+               PADRAO_M if PADRAO == "listras_v" else rabo_m)
 
 
 def build_objeto():
@@ -878,27 +1133,34 @@ def build_objeto():
     # and region colors (top/middle/base), with panel details so it
     # reads as a designed object, not a plain ball
     aspect = COLORS.get("aspect", 1.0)
+    corpo_m = pmat("CorpoObjetoCor", "corpo", "plastic", MEIO, 0.45)
+    topo_m = pmat("TopoObjetoCor", "topo_peca", "plastic", TOPO, 0.45)
+    base_m = pmat("BaseObjetoCor", "base_peca", "metal", BASEC, 0.4, 0.4)
+    # a round body with a cap is tall in bbox but wide in the middle
+    # rows: profile width decides round vs column (rodada 11)
+    _prof = MED.get("perfil_largura") or []
+    _round = len(_prof) == 10 and max(_prof[3:7]) > 0.82 and _prof[0] < 0.62
     if aspect > 1.15:      # wide: low rounded body + lid
-        soft_box("Corpo", (0, 0, 0.52), (0.78, 0.52, 0.46), MEIO, power=0.62)
+        soft_box("Corpo", (0, 0, 0.52), (0.78, 0.52, 0.46), corpo_m, power=0.62)
         soft_box("Tampa", (0, 0, 0.98), (0.62, 0.42, 0.16), TOPO, power=0.6)
-        cyl("Base", (0, 0, 0.07), 0.52, 0.14, BASEC)
+        cyl("Base", (0, 0, 0.07), 0.52, 0.14, base_m)
         torus("AnelBase", (0, 0, 0.15), 0.50, 0.028, DETALHE)
         for sx in (0.42, -0.42):
             sphere("PeObjeto", (sx, 0.30, 0.05), (0.09, 0.09, 0.05), ESCURA)
             sphere("PeObjeto", (sx, -0.30, 0.05), (0.09, 0.09, 0.05), ESCURA)
         front_y, front_z = -0.52, 0.55
-    elif aspect < 0.75:    # tall: column with cap and collar
-        soft_box("Corpo", (0, 0, 0.78), (0.42, 0.42, 0.72), MEIO, power=0.58)
-        sphere("Topo", (0, 0, 1.52), (0.34, 0.34, 0.24), TOPO)
+    elif aspect < 0.75 and not _round:  # tall: column + cap/collar
+        soft_box("Corpo", (0, 0, 0.78), (0.42, 0.42, 0.72), corpo_m, power=0.58)
+        sphere("Topo", (0, 0, 1.52), (0.34, 0.34, 0.24), topo_m)
         torus("Colar", (0, 0, 1.34), 0.40, 0.045, DETALHE)
-        cyl("Base", (0, 0, 0.08), 0.50, 0.16, BASEC)
+        cyl("Base", (0, 0, 0.08), 0.50, 0.16, base_m)
         torus("AnelBase", (0, 0, 0.17), 0.48, 0.03, DETALHE)
         front_y, front_z = -0.43, 0.85
     else:                  # roundish: sphere body, cap, equator band
         sphere("Corpo", (0, 0, 0.66), (0.60, 0.57, 0.60), MEIO)
-        sphere("Topo", (0, 0, 1.24), (0.38, 0.38, 0.26), TOPO)
+        sphere("Topo", (0, 0, 1.24), (0.38, 0.38, 0.26), topo_m)
         torus("FaixaMeio", (0, 0, 0.66), 0.585, 0.035, SECUNDARIA)
-        cyl("Base", (0, 0, 0.07), 0.48, 0.14, BASEC)
+        cyl("Base", (0, 0, 0.07), 0.48, 0.14, base_m)
         torus("AnelBase", (0, 0, 0.15), 0.46, 0.028, DETALHE)
         front_y, front_z = -0.57, 0.72
     # front panel: recessed plate, button, indicator lights, slot
@@ -958,10 +1220,14 @@ def build_moto():
             return None
         c = [float(v) for v in c[:3]]
         mx, mn = max(c), min(c)
-        if mx - mn > 0.14 and mx > 0.09:
-            target = min(0.90, mx * 1.42 + 0.05)
+        if mx - mn > 0.10 and mx > 0.04:
+            # hue-preserving scale (orange must not turn red, purple
+            # must not turn blue); dark shaded paint sampled from a
+            # photo needs a bigger lift to read vivid in the studio
+            target = min(0.88, mx * 1.42 + 0.05
+                         + max(0.0, 0.30 - mx) * 0.9)
             f = target / mx
-            c = [min(1.0, v * f * (1.0 if v == mx else 0.92)) for v in c]
+            c = [min(1.0, v * f) for v in c]
         return tuple(c)
 
     def _paint(name, key, fallback):
@@ -985,9 +1251,18 @@ def build_moto():
     _ec = PEC.get("escapamento")
     exhaust_m = (mat("EscapamentoCor", tuple(v * 0.85 for v in _ec),
                      0.34, 0.7, "metal", 2.0) if _ec else CROMO)
-    engine_m = pmat("MotorCor", "motor", "metal",
-                    mat("MotorPrata", (0.42, 0.44, 0.47), 0.36, 0.65,
-                        "metal", 2.0), 0.36, 0.65)
+    _eng_c = PEC.get("motor")
+    if _eng_c and max(_eng_c) - min(_eng_c) > 0.12:
+        # sampled "engine" is often bodywork in 3/4; engines are
+        # metal-grey with at most a tint of the sampled color
+        _g = sum(_eng_c) / 3
+        _eng_c = [0.72 * _g + 0.28 * v for v in _eng_c]
+        engine_m = mat("MotorCor", tuple(_eng_c), 0.36, 0.65,
+                       "metal", 2.0)
+    else:
+        engine_m = pmat("MotorCor", "motor", "metal",
+                        mat("MotorPrata", (0.42, 0.44, 0.47), 0.36, 0.65,
+                            "metal", 2.0), 0.36, 0.65)
     _hc = PEC.get("farol")
     head_m = (mat("FarolCor", tuple(min(0.95, v * 1.05) for v in _hc),
                   0.16, 0.1, "glass", 1.0) if _hc else BRANCO)
@@ -998,7 +1273,7 @@ def build_moto():
     _gc = PEC.get("grafismo")
     _faixa = PEC.get("faixa")
     if _gc and sum(_gc) > 0.45:
-        stripe_m = _matte(mat("GrafismoCor", tuple(v * 0.66 for v in _gc),
+        stripe_m = _matte(mat("GrafismoCor", tuple(v * 0.82 for v in _gc),
                               0.38, 0.5, "metal", 2.0), 0.38)
     elif _faixa and sum(_faixa) > 0.55:
         stripe_m = _matte(mat("FaixaCor", tuple(v * 0.60 for v in _faixa),
@@ -1022,7 +1297,7 @@ def build_moto():
                 "metal", 2.0)
     BORRACHA = _matte(mat("BorrachaMoto", (0.006, 0.006, 0.007), 0.95,
                           0.0, "rubber", 2.0), 0.95, 0.0)
-    vinco_m = _matte(mat("VincoCor", tuple(v * 0.45 for v in tank_c),
+    vinco_m = _matte(mat("VincoCor", tuple(v * 0.30 for v in tank_c),
                          0.4, 0.0, "paint", 2.0), 0.4, 0.3)
 
     # ---- measured proportions, clamped per subtype ----
@@ -1057,13 +1332,25 @@ def build_moto():
     liga = DET.get("roda_tipo", "liga") == "liga"
     if "roda_tipo" not in DET and style in ("trail", "cross"):
         liga = False
+    if MED.get("aspect") and MED["aspect"] < 1.05 and style != "scooter":
+        seat_z = (seat_z + clamp(0.82, *_seat_clamp)) / 2
+        bar_z = (bar_z + clamp(1.02, *_bar_clamp)) / 2
+        _wr = (wr_f + wr_r) / 2
+        wr_f = wr_r = clamp(_wr, 0.315, 0.365)
+        wx_f, wx_r = 0.78, -0.78
+        tank_x = (tank_x + 0.18) / 2
     sz = seat_z
     tx = tank_x
     tl = clamp(tank_sx / 0.34, 0.78, 0.98)  # tank length scale
+    # cropped/short-wheelbase photo: tank tip must not swallow the
+    # front wheel/fork
+    tl = min(tl, max(0.62, (wx_f - 0.10 - tx) / 0.50))
     esc_alto = bool(DET.get("escapamento_alto",
                             style in ("trail", "cross")))
     if style == "scooter":
         esc_alto = False
+    if style == "naked" and MED.get("aspect", 9) < 1.05:
+        esc_alto = False  # front/3-4 cannot show muffler height
     if style in ("trail", "cross") and \
             MED.get("escapamento", {}).get("cy", 0.5) < 0.80:
         esc_alto = True  # high muffler is the type's signature
@@ -1076,10 +1363,16 @@ def build_moto():
     bar_x = wx_f - {"scooter": 0.23, "cross": 0.35, "trail": 0.34,
                     "esportiva": 0.28}.get(style, 0.305)
 
-    def flank_y(sections):
+    def flank_y(sections, ring_pts=None):
         """Half-width of a loft flank at (x, z), for graphic ribbons."""
-        ring = [(0.025, 0.38), (0.13, 0.70), (0.32, 0.90), (0.50, 1.0),
-                (0.68, 0.97), (0.90, 0.78), (1.0, 0.42)]
+        if ring_pts:
+            _d = {}
+            for yf, zf in ring_pts:
+                _d[zf] = max(_d.get(zf, 0.0), abs(yf))
+            ring = sorted(_d.items())
+        else:
+            ring = [(0.025, 0.38), (0.13, 0.70), (0.32, 0.90), (0.50, 1.0),
+                    (0.68, 0.97), (0.90, 0.78), (1.0, 0.42)]
         def y_at(x, z):
             secs = sections
             if x <= secs[0][0]:
@@ -1266,29 +1559,45 @@ def build_moto():
               (-0.54, -0.11, sz - 0.11), 0.038, 0.009, 6, PRETO)
     elif style == "esportiva":
         # tank loft + full fairing loft flowing to the belly pan
-        tank_secs = [(tx - 0.30 * tl, sz + 0.03, sz - 0.10, 0.070),
-                     (tx - 0.20 * tl, sz + 0.125, sz - 0.16, 0.128),
-                     (tx - 0.02 * tl, sz + 0.160, sz - 0.20, 0.142),
-                     (tx + 0.16 * tl, sz + 0.145, sz - 0.24, 0.138),
-                     (tx + 0.30 * tl, sz + 0.095, sz - 0.28, 0.118),
-                     (tx + 0.40 * tl, sz + 0.02, sz - 0.30, 0.088)]
-        loft_x("Tanque", tank_secs, tank_m, bevel=0.014)
-        fair_secs = [(tx - 0.28, sz - 0.02, 0.30, 0.125),
-                     (tx + 0.02, sz + 0.03, 0.185, 0.158),
-                     (tx + 0.30, sz - 0.01, 0.165, 0.152),
-                     (fx - 0.04, fz - 0.02, 0.20, 0.138),
-                     (fx + 0.09, fz - 0.05, 0.33, 0.102)]
-        loft_x("CarenagemIntegral", fair_secs, caren_m, bevel=0.014)
+        tank_secs = [(tx - 0.30 * tl, sz + 0.03, sz - 0.10, 0.064),
+                     (tx - 0.20 * tl, sz + 0.130, sz - 0.16, 0.118),
+                     (tx - 0.02 * tl, sz + 0.165, sz - 0.20, 0.132),
+                     (tx + 0.16 * tl, sz + 0.150, sz - 0.24, 0.128),
+                     (tx + 0.30 * tl, sz + 0.095, sz - 0.28, 0.108),
+                     (tx + 0.40 * tl, sz + 0.02, sz - 0.30, 0.080)]
+        loft_x("Tanque", tank_secs, tank_m, bevel=0.008, angle=30,
+               ring=_LOFT_RING_FACET)
+        # sculpted fairing: narrower, waist cut away over the engine,
+        # nose tapering to a point (not a wide slab, rodada 8)
+        fair_secs = [(tx - 0.28, sz - 0.02, 0.34, 0.112),
+                     (tx - 0.02, sz + 0.02, 0.26, 0.140),
+                     (tx + 0.24, sz - 0.01, 0.21, 0.140),
+                     (fx - 0.06, fz - 0.03, 0.22, 0.124),
+                     (fx + 0.06, fz - 0.06, 0.34, 0.088),
+                     (fx + 0.13, fz - 0.14, 0.44, 0.048)]
+        loft_x("CarenagemIntegral", fair_secs, caren_m, bevel=0.008,
+               angle=30, ring=_LOFT_RING_FACET)
+        for sgn in (1, -1):  # dark intake + crease on each flank
+            ip = facet_profile("EntradaArEsportiva", [
+                (tx + 0.36, sz - 0.10), (tx + 0.12, sz - 0.17),
+                (tx + 0.18, sz - 0.32), (tx + 0.38, sz - 0.28)],
+                0.012, PRETO, bevel=0.008, taper=0.94)
+            ip.location.y = 0.128 * sgn
+            flank_ribbon("VincoEsportiva", [
+                (tx - 0.20, sz - 0.06, 0.014), (tx + 0.08, sz - 0.10, 0.014),
+                (tx + 0.32, sz - 0.16, 0.012), (fx + 0.02, fz - 0.22, 0.010)],
+                flank_y(fair_secs, _LOFT_RING_FACET), vinco_m, sgn,
+                thick=0.007)
         if grafismo:
             for sgn in (1, -1):
                 flank_ribbon("GrafismoEsportiva", [
                     (fx + 0.02, fz - 0.20, 0.024), (tx + 0.28, sz - 0.22, 0.092),
                     (tx + 0.02, sz - 0.13, 0.088), (tx - 0.20, sz - 0.10, 0.022)],
-                    flank_y(fair_secs), stripe_m, sgn)
+                    flank_y(fair_secs, _LOFT_RING_FACET), stripe_m, sgn)
                 flank_ribbon("GrafismoTanqueEsp", [
                     (tx + 0.26, sz + 0.045, 0.016), (tx + 0.08, sz - 0.03, 0.042),
                     (tx - 0.12, sz - 0.06, 0.016)],
-                    flank_y(tank_secs), stripe_m, sgn)
+                    flank_y(tank_secs, _LOFT_RING_FACET), stripe_m, sgn)
         facet_profile("Quilha", [(0.42, 0.15), (-0.26, 0.13),
                        (-0.38, 0.30), (0.26, 0.32)], 0.130, PRETO,
                       bevel=0.018, taper=0.82)
@@ -1304,53 +1613,66 @@ def build_moto():
                      (tx + 0.28 * tl, sz + 0.060, sz - 0.40, 0.104 * full),
                      (tx + 0.40 * tl, sz - 0.06, sz - 0.44, 0.072 * full),
                      (tx + 0.48 * tl, sz - 0.24, sz - 0.40, 0.034)]
-        loft_x("TanqueCarenagem", tank_secs, caren_m, bevel=0.013)
+        loft_x("TanqueCarenagem", tank_secs, caren_m, bevel=0.008,
+               angle=30, ring=_LOFT_RING_FACET)
         if grafismo:
             for sgn in (1, -1):
                 flank_ribbon("GrafismoTrail", [
                     (tx + 0.42, sz - 0.34, 0.018), (tx + 0.24, sz - 0.24, 0.058),
                     (tx + 0.04, sz - 0.13, 0.052), (tx - 0.16, sz - 0.09, 0.016)],
-                    flank_y(tank_secs), stripe_m, sgn)
-        # black underbody / airbox mass under seat and tank
+                    flank_y(tank_secs, _LOFT_RING_FACET), stripe_m, sgn)
+        # slim airbox under the seat with open frame below it (the old
+        # wide black loft read as a solid block, rodada 8); the side
+        # cover plate in body color / number plate carries the flank
         loft_x("CorpoCentral", [
-            (wx_r + 0.16, sz - 0.03, sz - 0.30, 0.082),
-            (-0.36, sz - 0.02, eng_z + 0.06, 0.102),
-            (-0.08, sz - 0.04, eng_z + 0.04, 0.108),
-            (tx - 0.04, sz - 0.08, eng_z + 0.10, 0.100)], PRETO,
-            bevel=0.014)
+            (wx_r + 0.18, sz - 0.04, sz - 0.22, 0.058),
+            (-0.36, sz - 0.03, sz - 0.27, 0.074),
+            (-0.08, sz - 0.05, eng_z + 0.14, 0.078),
+            (tx - 0.04, sz - 0.09, eng_z + 0.16, 0.072)], PRETO,
+            bevel=0.010, angle=32, ring=_LOFT_RING_FACET)
+        if style == "trail":
+            for sgn in (1, -1):
+                sp = facet_profile("TampaLateralTrail", [
+                    (-0.16, sz - 0.07), (-0.50, sz - 0.05),
+                    (wx_r + 0.12, sz - 0.13), (-0.46, sz - 0.31),
+                    (-0.22, sz - 0.29)], 0.014, caren_m, bevel=0.008,
+                    taper=0.94)
+                sp.location.y = 0.080 * sgn
         cyl("TampaTanque", (tx + 0.04, 0, sz + 0.132), 0.032, 0.018, GRAFITE)
         if style == "cross":  # white side number plates
             for sgn in (1, -1):
                 np_ = facet_profile("PlacaLateral", [
-                    (-0.34, sz - 0.04), (-0.62, sz - 0.02),
-                    (wx_r + 0.02, sz - 0.10), (-0.52, sz - 0.26),
-                    (-0.36, sz - 0.22)], 0.012, BRANCO, bevel=0.008,
+                    (-0.30, sz - 0.05), (-0.60, sz - 0.03),
+                    (wx_r + 0.04, sz - 0.12), (-0.50, sz - 0.34),
+                    (-0.32, sz - 0.28)], 0.012, BRANCO, bevel=0.008,
                     taper=0.94)
-                np_.location.y = 0.104 * sgn
+                np_.location.y = 0.084 * sgn
     else:  # street / naked: ONE sculpted mass, tank -> shroud
-        tank_secs = [(tx - 0.34 * tl, sz + 0.030, sz - 0.070, 0.058),
-                     (tx - 0.27 * tl, sz + 0.118, sz - 0.135, 0.124),
-                     (tx - 0.13 * tl, sz + 0.155, sz - 0.195, 0.140),
-                     (tx + 0.02 * tl, sz + 0.166, sz - 0.240, 0.152),
-                     (tx + 0.16 * tl, sz + 0.150, sz - 0.300, 0.148),
-                     (tx + 0.28 * tl, sz + 0.112, sz - 0.360, 0.130),
-                     (tx + 0.37 * tl, sz + 0.050, sz - 0.385, 0.102),
-                     (tx + 0.445 * tl, sz - 0.045, sz - 0.380, 0.068),
-                     (tx + 0.50 * tl, sz - 0.185, sz - 0.305, 0.028)]
-        loft_x("TanqueCarenagem", tank_secs, tank_m, bevel=0.013)
-        fy = flank_y(tank_secs)
+        tank_secs = [(tx - 0.34 * tl, sz + 0.030, sz - 0.070, 0.054),
+                     (tx - 0.27 * tl, sz + 0.122, sz - 0.135, 0.118),
+                     (tx - 0.13 * tl, sz + 0.162, sz - 0.195, 0.134),
+                     (tx + 0.02 * tl, sz + 0.174, sz - 0.240, 0.146),
+                     (tx + 0.16 * tl, sz + 0.154, sz - 0.300, 0.142),
+                     (tx + 0.21 * tl, sz + 0.138, sz - 0.330, 0.130),
+                     (tx + 0.28 * tl, sz + 0.112, sz - 0.360, 0.124),
+                     (tx + 0.37 * tl, sz + 0.048, sz - 0.385, 0.096),
+                     (tx + 0.445 * tl, sz - 0.048, sz - 0.378, 0.062),
+                     (tx + 0.50 * tl, sz - 0.190, sz - 0.300, 0.024)]
+        loft_x("TanqueCarenagem", tank_secs, tank_m, bevel=0.002,
+               angle=12, ring=_LOFT_RING_FACET)
+        fy = flank_y(tank_secs, _LOFT_RING_FACET)
         for sgn in (1, -1):
             # character crease (vinco) along the waist of the loft
             flank_ribbon("VincoTanque", [
-                (tx - 0.24, sz - 0.045, 0.011), (tx - 0.05, sz - 0.085, 0.011),
-                (tx + 0.16, sz - 0.135, 0.011), (tx + 0.34, sz - 0.205, 0.010),
-                (tx + 0.42, sz - 0.245, 0.008)], fy, vinco_m, sgn,
-                thick=0.006)
+                (tx - 0.25, sz - 0.038, 0.020), (tx - 0.05, sz - 0.075, 0.021),
+                (tx + 0.16, sz - 0.128, 0.020), (tx + 0.34, sz - 0.200, 0.017),
+                (tx + 0.43, sz - 0.242, 0.012)], fy, vinco_m, sgn,
+                thick=0.010)
             # integrated knee pad on the rear lower flank
             flank_ribbon("Joelheira", [
-                (tx - 0.26, sz - 0.115, 0.020), (tx - 0.14, sz - 0.150, 0.078),
-                (tx - 0.01, sz - 0.175, 0.072), (tx + 0.08, sz - 0.195, 0.018)],
-                fy, PRETO, sgn, thick=0.007)
+                (tx - 0.27, sz - 0.105, 0.026), (tx - 0.15, sz - 0.145, 0.096),
+                (tx - 0.01, sz - 0.172, 0.090), (tx + 0.09, sz - 0.196, 0.024)],
+                fy, PRETO, sgn, thick=0.009)
             if grafismo:
                 # curved spark/Y graphic following the body form
                 flank_ribbon("GrafismoPrincipal", [
@@ -1373,9 +1695,10 @@ def build_moto():
             (-0.38, sz - 0.020, 0.425, 0.104),
             (-0.10, sz - 0.030, 0.405, 0.110),
             (tx - 0.02, sz - 0.070, 0.445, 0.104),
-            (tx + 0.20, sz - 0.140, 0.485, 0.086)], PRETO, bevel=0.014)
+            (tx + 0.20, sz - 0.140, 0.485, 0.086)], PRETO, bevel=0.009,
+            angle=32, ring=_LOFT_RING_FACET)
         for sgn in (1, -1):
-            c = profile("TampaLateral", [
+            c = facet_profile("TampaLateral", [
                 (tx - 0.20, sz - 0.105), (-0.30, sz - 0.095),
                 (-0.375, sz - 0.185), (-0.315, sz - 0.295),
                 (tx - 0.24, sz - 0.270), (tx - 0.21, sz - 0.180)],
@@ -1439,13 +1762,13 @@ def build_moto():
             (-0.57, sz + 0.138, sz - 0.018, 0.104),
             (wx_r + 0.03, sz + 0.118, sz - 0.008, 0.086),
             (wx_r - 0.055, sz + 0.078, sz + 0.006, 0.052)], seat_m,
-            bevel=0.015)
+            bevel=0.003, angle=14, ring=_LOFT_RING_FACET)
         for sgn in (1, -1):
-            tp = profile("PainelRabeta", [
+            tp = facet_profile("PainelRabeta", [
                 (-0.375, sz + 0.015), (-0.60, sz + 0.035),
                 (wx_r - 0.03, sz + 0.025), (wx_r - 0.105, sz - 0.045),
                 (-0.56, sz - 0.090), (-0.40, sz - 0.055)],
-                0.016, stripe_m if grafismo else tampa_m, bevel=0.012,
+                0.016, stripe_m if grafismo else tampa_m, bevel=0.004,
                 taper=0.92)
             tp.location.y = 0.100 * sgn
             poly_tube("CosturaBanco",
@@ -1457,7 +1780,7 @@ def build_moto():
         facet_profile("Rabeta", [
             (wx_r + 0.10, sz - 0.010), (wx_r - 0.075, sz + 0.020),
             (wx_r - 0.145, sz - 0.060), (wx_r - 0.020, sz - 0.115),
-            (wx_r + 0.09, sz - 0.095)], 0.082, PRETO, bevel=0.012,
+            (wx_r + 0.09, sz - 0.095)], 0.082, PRETO, bevel=0.005,
             taper=0.80)
     if style != "cross":
         box("LanternaMoto", (wx_r - 0.125, 0, sz - 0.030),
@@ -1551,10 +1874,15 @@ def build_moto():
                    (0.20, 0.06 * sgn, eng_z + 0.22)], 0.006, PRETO)
         if style in ("trail", "cross"):  # hand guards
             hg = facet_profile("ProtetorMao", [
-                (bar_x - 0.09, bar_z + 0.055), (bar_x + 0.10, bar_z + 0.045),
-                (bar_x + 0.13, bar_z - 0.03), (bar_x - 0.04, bar_z - 0.045)],
-                0.012, caren_m, bevel=0.008, taper=0.92)
-            hg.location.y = (grip_y - 0.02) * sgn
+                (bar_x - 0.07, bar_z + 0.045), (bar_x + 0.08, bar_z + 0.038),
+                (bar_x + 0.11, bar_z - 0.015), (bar_x + 0.02, bar_z - 0.038),
+                (bar_x - 0.05, bar_z - 0.020)],
+                0.010, caren_m, bevel=0.007, taper=0.92)
+            hg.location.y = (grip_y - 0.015) * sgn
+            tube("SuporteProtetorMao",
+                 (bar_x - 0.02, (grip_y - 0.10) * sgn, bar_z + 0.01),
+                 (bar_x + 0.01, (grip_y - 0.02) * sgn, bar_z + 0.005),
+                 0.009, PRETO)
         if style != "cross":  # angular oval mirrors on bent stalks
             poly_tube("HasteRetrovisor",
                       [(bar_x - 0.03, 0.185 * sgn, bar_z + 0.025),
@@ -1609,30 +1937,40 @@ def build_moto():
                      rot=(0, math.radians(-14), 0))
     elif style == "esportiva":
         # tinted bubble screen + twin angled lenses in the fairing
-        facet_profile("Bolha", [(fx - 0.02, fz + 0.10),
-                       (fx - 0.20, fz + 0.30), (fx - 0.32, fz + 0.27),
-                       (fx - 0.19, fz + 0.08)], 0.098,
+        facet_profile("Bolha", [(fx + 0.02, fz + 0.08),
+                       (fx - 0.18, fz + 0.36), (fx - 0.34, fz + 0.33),
+                       (fx - 0.22, fz + 0.06)], 0.092,
                       _matte(mat("BolhaEscura", (0.012, 0.02, 0.035),
                                  0.18, 0.2, "plastic", 1.0), 0.18, 0.6),
                       bevel=0.014, taper=0.85)
-        for sgn in (1, -1):
-            soft_box("FarolMoto", (fx + 0.085, 0.052 * sgn, fz - 0.045),
-                     (0.034, 0.048, 0.062), head_m,
-                     rot=(0, math.radians(-16), math.radians(10 * sgn)))
+        for sgn in (1, -1):  # angled slit lenses, faceted from front
+            front_panel("FarolMoto", [
+                (0.012 * sgn, fz - 0.010), (0.096 * sgn, fz + 0.018),
+                (0.104 * sgn, fz - 0.062), (0.030 * sgn, fz - 0.105)],
+                fx + 0.095, 0.030, head_m, bevel=0.006)
     else:
         # faceted mask lofted to a forward point, black visor on top,
         # silver insert + V lens (street) / tall screen (trail)
         loft_x("CarenagemFarol", [
-            (fx - 0.115, fz + 0.095, fz - 0.135, 0.068),
-            (fx - 0.02, fz + 0.120, fz - 0.150, 0.088),
-            (fx + 0.055, fz + 0.075, fz - 0.125, 0.076),
-            (fx + 0.105, fz - 0.010, fz - 0.085, 0.040)], caren_m,
-            bevel=0.012)
+            (fx - 0.115, fz + 0.095, fz - 0.135, 0.066),
+            (fx - 0.02, fz + 0.122, fz - 0.152, 0.086),
+            (fx + 0.055, fz + 0.075, fz - 0.128, 0.074),
+            (fx + 0.105, fz - 0.012, fz - 0.088, 0.038)], caren_m,
+            bevel=0.007, angle=28, ring=_LOFT_RING_FACET)
         loft_x("ViseiraFarol", [
-            (fx - 0.10, fz + 0.155, fz + 0.050, 0.060),
-            (fx - 0.01, fz + 0.170, fz + 0.055, 0.076),
-            (fx + 0.06, fz + 0.120, fz + 0.035, 0.058)], PRETO,
-            bevel=0.010)
+            (fx - 0.10, fz + 0.155, fz + 0.050, 0.058),
+            (fx - 0.01, fz + 0.172, fz + 0.055, 0.074),
+            (fx + 0.06, fz + 0.118, fz + 0.032, 0.054)], PRETO,
+            bevel=0.007, angle=28, ring=_LOFT_RING_FACET)
+        if not farol_redondo:
+            # faceted front face: wide brow, cheeks tapering to a
+            # center point below the lens (reads angular from front)
+            front_panel("FrenteMascara", [
+                (-0.082, fz + 0.062), (0.082, fz + 0.062),
+                (0.088, fz - 0.030), (0.046, fz - 0.128),
+                (0.0, fz - 0.152), (-0.046, fz - 0.128),
+                (-0.088, fz - 0.030)], fx + 0.082, 0.028, caren_m,
+                bevel=0.006)
         if style == "trail":
             facet_profile("BolhaTrail", [(fx - 0.06, fz + 0.12),
                            (fx - 0.17, fz + 0.36), (fx - 0.27, fz + 0.34),
@@ -1646,14 +1984,16 @@ def build_moto():
             torus("AroFarol", (fx + 0.105, 0, fz - 0.040), 0.074, 0.013,
                   PRATA, (0, math.radians(90), 0))
         else:
-            box("MolduraFarol", (fx + 0.080, 0, fz - 0.048),
-                (0.022, 0.068, 0.084), stripe_m, 0.010,
-                rot=(0, math.radians(-14), 0))
-            for sgn in (1, -1):  # V-shaped lens halves
-                soft_box("FarolMoto", (fx + 0.100, 0.034 * sgn, fz - 0.048),
-                         (0.030, 0.038, 0.078), head_m,
-                         rot=(0, math.radians(-14),
-                              math.radians(22 * sgn)))
+            front_panel("MolduraFarol", [
+                (-0.066, fz + 0.040), (0.066, fz + 0.040),
+                (0.072, fz - 0.052), (0.0, fz - 0.112),
+                (-0.072, fz - 0.052)], fx + 0.098, 0.020, stripe_m,
+                bevel=0.005)
+            for sgn in (1, -1):  # V-shaped lens halves, center notch
+                front_panel("FarolMoto", [
+                    (0.004 * sgn, fz + 0.026), (0.056 * sgn, fz + 0.030),
+                    (0.060 * sgn, fz - 0.044), (0.008 * sgn, fz - 0.092)],
+                    fx + 0.110, 0.018, head_m, bevel=0.004)
     for sgn in (1, -1):
         tube("HasteSeta", (fx - 0.05, 0.085 * sgn, fz - 0.085),
              (fx - 0.03, 0.165 * sgn, fz - 0.085), 0.010, PRETO)
@@ -1672,18 +2012,24 @@ def build_moto():
                   [(0.27, -0.06, eng_z + 0.26), (0.31, -0.12, eng_z + 0.05),
                    (0.16, -0.16, eng_z - 0.06), (-0.10, -0.175, eng_z + 0.02),
                    (-0.30, -0.180, sz - 0.22)], 0.027, GRAFITE)
-        muf = (-0.28, -0.185, sz - 0.205)
+        muf = (-0.28, -0.198, sz - 0.205)
         ang = 9
         lathe("Ponteira", muf, [
-            (0.001, 0.0), (0.042, 0.03), (0.058, 0.14), (0.063, 0.30),
-            (0.057, 0.44), (0.047, 0.52), (0.001, 0.545)], PRETO,
+            (0.001, 0.0), (0.046, 0.03), (0.064, 0.14), (0.070, 0.30),
+            (0.063, 0.44), (0.052, 0.52), (0.001, 0.545)], PRETO,
             rot=(0, math.radians(-(90 - ang)), 0))
-        tip = (muf[0] - 0.53 * math.cos(math.radians(ang)), -0.185,
+        tip = (muf[0] - 0.53 * math.cos(math.radians(ang)), -0.198,
                muf[2] + 0.53 * math.sin(math.radians(ang)))
-        cyl("PonteiraPrata", (tip[0] + 0.02, -0.185, tip[2]), 0.047, 0.05,
+        cyl("PonteiraPrata", (tip[0] + 0.02, -0.198, tip[2]), 0.052, 0.05,
             exhaust_m, (0, math.radians(90 - ang), 0))
-        cyl("PonteiraBoca", (tip[0] - 0.008, -0.185, tip[2] + 0.004),
-            0.031, 0.02, BORRACHA, (0, math.radians(90 - ang), 0))
+        cyl("PonteiraBoca", (tip[0] - 0.008, -0.198, tip[2] + 0.004),
+            0.034, 0.02, BORRACHA, (0, math.radians(90 - ang), 0))
+        sh = facet_profile("ProtetorEscapeAlto", [
+            (-0.34, sz - 0.135), (-0.62, sz - 0.095),
+            (-0.72, sz - 0.125), (-0.64, sz - 0.175),
+            (-0.38, sz - 0.195)], 0.008, exhaust_m, bevel=0.005,
+            taper=0.95)
+        sh.location.y = -0.262
     else:
         poly_tube("ColetorEscape",
                   [(0.275, -0.055, eng_z + 0.26), (0.315, -0.115, eng_z + 0.06),
@@ -1759,7 +2105,11 @@ def build_moto():
     box("PeDescanso", (-0.305, -0.260, 0.018), (0.045, 0.035, 0.010),
         GRAFITE, 0.005)
 
-    if style in ("naked", "trail") and PADRAO != "manchas":
+    # surface pattern on a moto is the graphic ribbon's job; the
+    # generic flank pattern reads as a slab in 3/4 (rodada 8)
+    if style in ("naked", "trail") and PADRAO == "listras_h" \
+            and DET.get("padrao_intensidade", 0) >= 0.6 \
+            and MED.get("aspect", 0) > 1.3:
         padrao_flancos(tx - 0.30, tx + 0.28, 0.155, sz - 0.30, sz + 0.08)
 
 
@@ -1803,34 +2153,75 @@ def build_moto_custom():
                 0.32, 0.0, "leather", 2.0)
     LENTE = mat("CustomLente", (0.85, 0.90, 0.95), 0.06, 0.2, "glass", 1.0)
 
-    wx_f, wx_r, wr = 0.84, -0.84, 0.345
+    # proportions follow THIS photo too (rodada 8), blended with the
+    # approved café defaults so a noisy measure cannot break the
+    # silhouette: seat height, bar height/width, tank size/position,
+    # wheel sizes and wheelbase all move with the measured photo
+    _L = 2.25
+    _asp = MED.get("aspect", 1.5) or 1.5
+    _H = clamp(_L / _asp, 1.15, 1.55) if MED else 1.42
+    def _sane(v, lo, hi, default):
+        return v if v is not None and lo <= v <= hi else default
+    _seat_y = _sane(MED.get("banco_y"), 0.18, 0.55, 0.34)
+    seat_top = clamp(0.5 * (1 - _seat_y) * _H + 0.5 * 0.94, 0.80, 0.99)
+    dz_seat = seat_top - 0.94
+    _bar_y = _sane(MED.get("guidao_y"), 0.08, 0.40, 0.20)
+    bar_z = clamp(0.55 * (1 - _bar_y) * _H + 0.45 * 1.13, 1.02, 1.20)
+    _tank = MED.get("tanque", {}) or {}
+    tank_sx = clamp((_tank.get("w") or 0.333) / 0.333, 0.84, 1.10)
+    tank_sz = clamp((_tank.get("h") or 0.367) / 0.367, 0.86, 1.08)
+    tank_dx = clamp(((_tank.get("cx") or 0.54) - 0.5) * _L - 0.12,
+                    -0.08, 0.08) * 0.6
+    def _wheel(key):
+        d = (MED.get(key, {}) or {}).get("diam_w")
+        return clamp(0.5 * clamp((d or 0.307) * _L / 2, 0.28, 0.40)
+                     + 0.5 * 0.345, 0.30, 0.38)
+    wr_f, wr_r = _wheel("roda_dir"), _wheel("roda_esq")
+    if _asp < 1.10:
+        wr_f = wr_r = (wr_f + wr_r) / 2
+    def _wx(key, default):
+        cx = (MED.get(key, {}) or {}).get("cx")
+        if cx is None or not 0.05 <= cx <= 0.95:
+            return default
+        return clamp(0.5 * (cx - 0.5) * _L + 0.5 * default,
+                     -0.90, -0.72) if default < 0 else \
+            clamp(0.5 * (cx - 0.5) * _L + 0.5 * default, 0.72, 0.90)
+    wx_f, wx_r = _wx("roda_dir", 0.84), _wx("roda_esq", -0.84)
+    grip_y = clamp((MED.get("largura_frontal_frac") or 0.34) * _L / 2,
+                   0.29, 0.38)
+    bar_x = clamp(wx_f - 0.34, 0.42, 0.56)
     # ---- wheels: small, very wide tires, yellow rim + yellow spokes
-    for sx in (wx_f, wx_r):
-        torus("PneuCustom", (sx, 0, wr), wr - 0.088, 0.092, ESCURA,
+    for sx, wr in ((wx_f, wr_f), (wx_r, wr_r)):
+        minor = clamp(wr * 0.26, 0.072, 0.096)
+        torus("PneuCustom", (sx, 0, wr), wr - minor, minor, ESCURA,
               (math.radians(90), 0, 0))
-        torus("AroCustom", (sx, 0, wr), 0.175, 0.030, AMARELO,
+        torus("AroCustom", (sx, 0, wr), wr * 0.51, 0.030, AMARELO,
               (math.radians(90), 0, 0))
         cyl("CuboCustom", (sx, 0, wr), 0.055, 0.13, CROMO2,
             (math.radians(90), 0, 0))
         for i in range(14):
             a = i * math.radians(360 / 14) + 0.2
             cyl("RaioCustom",
-                (sx + math.cos(a) * 0.095, 0, wr + math.sin(a) * 0.095),
-                0.012, 0.19, AMARELO, (0, math.radians(90) - a, 0))
-        brake_disc(sx, -0.085, wr, 0.085, AZUL)
+                (sx + math.cos(a) * wr * 0.275, 0,
+                 wr + math.sin(a) * wr * 0.275),
+                0.012, wr * 0.55, AMARELO, (0, math.radians(90) - a, 0))
+        brake_disc(sx, -0.085, wr, wr * 0.246, AZUL)
     # short hugger fenders, not full rings
-    arc_panel("ParalamaCustomF", (wx_f, 0, wr), wr + 0.02, 0.19, 0.022,
-              28, 152, AZUL)
-    arc_panel("ParalamaCustomT", (wx_r, 0, wr), wr + 0.02, 0.19, 0.022,
-              42, 158, AZUL)
+    arc_panel("ParalamaCustomF", (wx_f, 0, wr_f), wr_f + 0.02, 0.19,
+              0.022, 28, 152, AZUL)
+    arc_panel("ParalamaCustomT", (wx_r, 0, wr_r), wr_r + 0.02, 0.19,
+              0.022, 42, 158, AZUL)
 
     # ---- frame (blue tubes)
-    tube("QuadroCustom", (0.56, 0, 0.98), (-0.30, 0, 0.84), 0.040, AZUL)
-    tube("QuadroCustomBaixo", (0.54, 0, 0.94), (0.30, 0, 0.30), 0.038, AZUL)
+    tube("QuadroCustom", (bar_x + 0.06, 0, bar_z - 0.15),
+         (-0.30, 0, 0.84 + dz_seat), 0.040, AZUL)
+    tube("QuadroCustomBaixo", (bar_x + 0.04, 0, bar_z - 0.19),
+         (0.30, 0, 0.30), 0.038, AZUL)
     tube("QuadroCustomBerco", (0.30, 0, 0.28), (-0.28, 0, 0.28), 0.034, AZUL)
     for sy in (0.09, -0.09):
-        tube("BalancaCustom", (wx_r, sy, wr), (-0.10, sy, 0.36), 0.034, AZUL)
-        tube("QuadroCustomTras", (-0.28, sy, 0.82), (-0.10, sy, 0.36),
+        tube("BalancaCustom", (wx_r, sy, wr_r), (-0.10, sy, 0.36), 0.034, AZUL)
+        tube("QuadroCustomTras", (-0.28, sy, 0.82 + dz_seat),
+             (-0.10, sy, 0.36),
              0.026, AZUL)
 
     # ---- big low chrome V-twin engine
@@ -1862,56 +2253,69 @@ def build_moto_custom():
                 0.013, 0.018, AMARELO, (math.radians(90), 0, 0))
 
     # ---- big high teardrop tank + curved yellow stripe on both flanks
-    profile("TanqueCustom", [
+    def _tank_pts(pts):
+        return [(0.12 + (x - 0.12) * tank_sx + tank_dx,
+                 0.97 + (z - 0.97) * tank_sz) for x, z in pts]
+    profile("TanqueCustom", _tank_pts([
         (0.60, 0.88), (0.52, 1.06), (0.24, 1.17), (-0.14, 1.13),
         (-0.36, 0.97), (-0.24, 0.80), (0.22, 0.77), (0.52, 0.80),
-    ], 0.205, AZUL, bevel=0.06, taper=0.66)
+    ]), 0.205, AZUL, bevel=0.06, taper=0.66)
     for sy in (0.192, -0.192):
-        s = profile("FaixaTanqueCustom", [
+        s = profile("FaixaTanqueCustom", _tank_pts([
             (0.55, 0.97), (0.46, 1.09), (0.16, 1.16), (-0.18, 1.09),
             (-0.28, 1.02), (-0.10, 1.03), (0.18, 1.09), (0.46, 0.95),
-        ], 0.014, AMARELO, bevel=0.008, taper=0.9)
+        ]), 0.014, AMARELO, bevel=0.008, taper=0.9)
         s.location.y = sy
-    cyl("TampaTanqueCustom", (0.30, 0, 1.155), 0.042, 0.028, CROMO2)
+    cyl("TampaTanqueCustom",
+        (0.30 + tank_dx, 0, 0.97 + (1.155 - 0.97) * tank_sz),
+        0.042, 0.028, CROMO2)
 
     # ---- low short seat with yellow stripe, short tail
     profile("BancoCustom", [
-        (-0.26, 0.92), (-0.52, 0.94), (-0.74, 0.89), (-0.78, 0.81),
-        (-0.52, 0.76), (-0.28, 0.78),
+        (-0.26, 0.92 + dz_seat), (-0.52, 0.94 + dz_seat),
+        (-0.74, 0.89 + dz_seat), (-0.78, 0.81 + dz_seat),
+        (-0.52, 0.76 + dz_seat), (-0.28, 0.78 + dz_seat),
     ], 0.165, BANCO, bevel=0.045, taper=0.74)
     for sy in (0.158, -0.158):
         poly_tube("FaixaBancoCustom",
-                  [(-0.74, sy * 0.92, 0.845), (-0.52, sy, 0.835),
-                   (-0.30, sy, 0.845)], 0.016, AMARELO)
+                  [(-0.74, sy * 0.92, 0.845 + dz_seat),
+                   (-0.52, sy, 0.835 + dz_seat),
+                   (-0.30, sy, 0.845 + dz_seat)], 0.016, AMARELO)
     profile("RabetaCustom", [
-        (-0.55, 0.80), (-0.82, 0.80), (-0.90, 0.72), (-0.70, 0.64),
-        (-0.52, 0.68),
+        (-0.55, 0.80 + dz_seat * 0.8), (-0.82, 0.80 + dz_seat * 0.8),
+        (-0.90, 0.72 + dz_seat * 0.8), (-0.70, 0.64 + dz_seat * 0.8),
+        (-0.52, 0.68 + dz_seat * 0.8),
     ], 0.13, AZUL, bevel=0.03, taper=0.74)
-    box("LanternaCustom", (-0.885, 0, 0.74), (0.028, 0.065, 0.04),
-        VERMELHO, 0.012)
+    box("LanternaCustom", (-0.885, 0, 0.74 + dz_seat * 0.8),
+        (0.028, 0.065, 0.04), VERMELHO, 0.012)
     # blue side covers under seat/tank
     for sy in (0.15, -0.15):
         p = profile("LateralCustom", [
-            (-0.06, 0.77), (-0.34, 0.77), (-0.40, 0.68), (-0.26, 0.62),
-            (-0.06, 0.65),
+            (-0.06, 0.77 + dz_seat * 0.6), (-0.34, 0.77 + dz_seat * 0.6),
+            (-0.40, 0.68 + dz_seat * 0.6), (-0.26, 0.62 + dz_seat * 0.6),
+            (-0.06, 0.65 + dz_seat * 0.6),
         ], 0.026, AZUL, bevel=0.018, taper=0.9)
         p.location.y = sy
 
     # ---- front fork: blue legs, yellow gaiters, chrome stanchions
-    bar_x, bar_z = 0.50, 1.13
+    _fork_top = bar_z - 0.07
     for sy in (0.085, -0.085):
-        mid = (wx_f + (bar_x - wx_f) * 0.45, sy, wr + (1.06 - wr) * 0.45)
-        tube("BengalaCustom", (wx_f, sy, wr), mid, 0.042, AZUL)
-        tube("BengalaCromoCustom", mid, (bar_x, sy, 1.06), 0.027, CROMO2)
+        mid = (wx_f + (bar_x - wx_f) * 0.45, sy,
+               wr_f + (_fork_top - wr_f) * 0.45)
+        tube("BengalaCustom", (wx_f, sy, wr_f), mid, 0.042, AZUL)
+        tube("BengalaCromoCustom", mid, (bar_x, sy, _fork_top), 0.027,
+             CROMO2)
         for i in range(6):  # yellow rubber gaiter bellows
             t = 0.46 + i * 0.065
             gx = wx_f + (bar_x - wx_f) * t
-            gz = wr + (1.06 - wr) * t
+            gz = wr_f + (_fork_top - wr_f) * t
             torus("SanfonaCustom", (gx, sy, gz), 0.042 - i * 0.002, 0.014,
                   AMARELO,
-                  (0, math.radians(90) - math.atan2(1.06 - wr, bar_x - wx_f), 0))
+                  (0, math.radians(90)
+                   - math.atan2(_fork_top - wr_f, bar_x - wx_f), 0))
         # rear shocks with big yellow springs
-        p1, p2 = (wx_r + 0.10, sy * 1.55, wr + 0.04), (-0.46, sy * 1.55, 0.78)
+        p1 = (wx_r + 0.10, sy * 1.55, wr_r + 0.04)
+        p2 = (-0.46, sy * 1.55, 0.78 + dz_seat)
         tube("AmortecedorCustom", p1, p2, 0.028, CROMO2)
         helix("MolaCustom",
               (p1[0] + (p2[0] - p1[0]) * 0.10, p1[1],
@@ -1922,9 +2326,10 @@ def build_moto_custom():
 
     # ---- wide blue handlebar, yellow grips, small blue mirrors
     poly_tube("GuidaoCustom",
-              [(bar_x - 0.06, -0.34, bar_z), (bar_x + 0.02, -0.16, bar_z + 0.02),
-               (bar_x + 0.02, 0.16, bar_z + 0.02), (bar_x - 0.06, 0.34, bar_z)],
-              0.026, AZUL)
+              [(bar_x - 0.06, -grip_y, bar_z),
+               (bar_x + 0.02, -0.16, bar_z + 0.02),
+               (bar_x + 0.02, 0.16, bar_z + 0.02),
+               (bar_x - 0.06, grip_y, bar_z)], 0.026, AZUL)
     box("PainelCustom", (bar_x + 0.02, 0, bar_z + 0.05),
         (0.045, 0.08, 0.035), MOTOR_ESC, 0.015)
     for sy in (0.34, -0.34):
@@ -1941,14 +2346,18 @@ def build_moto_custom():
                (0.012, 0.05, 0.05), LENTE)
 
     # ---- small round headlight, chrome bucket (no big cowl)
-    cyl("FarolBaldeCustom", (0.66, 0, 0.90), 0.105, 0.13, CROMO2,
+    _hl_x, _hl_z = wx_f - 0.18, bar_z - 0.23
+    cyl("FarolBaldeCustom", (_hl_x, 0, _hl_z), 0.105, 0.13, CROMO2,
         (0, math.radians(90), 0))
-    sphere("FarolLenteCustom", (0.725, 0, 0.90), (0.035, 0.092, 0.092), LENTE)
-    torus("AroFarolCustom", (0.72, 0, 0.90), 0.098, 0.016, AZUL,
+    sphere("FarolLenteCustom", (_hl_x + 0.065, 0, _hl_z),
+           (0.035, 0.092, 0.092), LENTE)
+    torus("AroFarolCustom", (_hl_x + 0.06, 0, _hl_z), 0.098, 0.016, AZUL,
           (0, math.radians(90), 0))
     for sy in (0.19, -0.19):
-        sphere("SetaCustom", (0.62, sy, 0.82), (0.04, 0.034, 0.034), AMARELO)
-        sphere("SetaTrasCustom", (-0.86, sy * 0.85, 0.72),
+        sphere("SetaCustom", (_hl_x - 0.04, sy, _hl_z - 0.08),
+               (0.04, 0.034, 0.034), AMARELO)
+        sphere("SetaTrasCustom", (wx_r - 0.02, sy * 0.85,
+                                  0.72 + dz_seat * 0.8),
                (0.036, 0.03, 0.03), AMARELO)
 
     # ---- low chrome exhaust + chain drive on the camera side (-Y)
@@ -1961,16 +2370,17 @@ def build_moto_custom():
     ], CROMO2, rot=(0, math.radians(-92), 0))
     cyl("PonteiraBocaCustom", (-0.645, -0.21, 0.29), 0.038, 0.03,
         MOTOR_ESC, (0, math.radians(92), 0))
-    cyl("CoroaCustom", (wx_r, -0.125, wr), 0.11, 0.016, MOTOR,
+    cyl("CoroaCustom", (wx_r, -0.125, wr_r), 0.11, 0.016, MOTOR,
         (math.radians(90), 0, 0))
     for i in range(18):
         a = i * math.radians(20)
         raw_box("DenteCoroaCustom",
-                (wx_r + math.cos(a) * 0.117, -0.125, wr + math.sin(a) * 0.117),
+                (wx_r + math.cos(a) * 0.117, -0.125,
+                 wr_r + math.sin(a) * 0.117),
                 (0.018, 0.009, 0.022), MOTOR, rot=(0, -a, 0))
     cyl("PinhaoCustom", (-0.08, -0.125, 0.38), 0.06, 0.018, MOTOR,
         (math.radians(90), 0, 0))
-    for z0, z1 in ((wr + 0.11, 0.44), (wr - 0.11, 0.32)):
+    for z0, z1 in ((wr_r + 0.11, 0.44), (wr_r - 0.11, 0.32)):
         for i in range(22):
             t = i / 21
             raw_box("EloCorrenteCustom",
@@ -2032,62 +2442,72 @@ def build_aviao():
                 (math.radians(90), 0, 0))
         padrao_flancos(-0.9, 0.7, 0.278, 0.66, 0.98)
         return
-    # fuselage along X, nose at +X, elevated on landing gear
-    cyl("Fuselagem", (0, 0, 0.85), 0.34, 2.7, PRINCIPAL, (0, math.radians(90), 0))
-    sphere("Nariz", (1.38, 0, 0.85), (0.42, 0.33, 0.33), PRINCIPAL)
-    cone("CaudaCone", (-1.55, 0, 0.95), 0.29, 0.75, PRINCIPAL, (0, math.radians(-78), 0))
-    # belly in secondary color only below the cheatline (thin shell cap)
-    sphere("BarrigaAviao", (0.05, 0, 0.66), (1.30, 0.325, 0.20), SECUNDARIA)
-    cyl("FaixaFuselagem", (0.05, 0, 0.79), 0.343, 2.15, SECUNDARIA, (0, math.radians(90), 0))
-    cyl("FuselagemTopo", (0.05, 0, 0.90), 0.338, 2.15, PRINCIPAL, (0, math.radians(90), 0))
+    # fuselage along X, nose at +X, elevated on landing gear.
+    # rodada 11: per-piece colors (white fuselage + blue cheatline
+    # was building a blue plane) + wing span from the photo aspect
+    fus_m = pmat("FuselagemCor", "fuselagem", "paint", PRINCIPAL, 0.32, 0.05)
+    faixa_m = pmat("FaixaAviaoCor", "faixa", "paint", SECUNDARIA, 0.32, 0.05)
+    cauda_m = pmat("CaudaCor", "cauda", "paint", TOPO, 0.32, 0.05)
+    asa_m = pmat("AsaCor", "asa", "paint", MEIO, 0.35, 0.05)
+    _span = clamp(MED.get("aspect", 1.95) / 1.95, 0.82, 1.18)
+    cyl("Fuselagem", (0, 0, 0.85), 0.34, 2.7, fus_m, (0, math.radians(90), 0))
+    sphere("Nariz", (1.38, 0, 0.85), (0.42, 0.33, 0.33), fus_m)
+    cone("CaudaCone", (-1.55, 0, 0.95), 0.29, 0.75, fus_m, (0, math.radians(-78), 0))
+    # belly + cheatline in the stripe color, fuselage color above
+    sphere("BarrigaAviao", (0.05, 0, 0.66), (1.30, 0.325, 0.20), faixa_m)
+    cyl("FaixaFuselagem", (0.05, 0, 0.79), 0.343, 2.15, faixa_m, (0, math.radians(90), 0))
+    cyl("FuselagemTopo", (0.05, 0, 0.90), 0.338, 2.15, fus_m, (0, math.radians(90), 0))
     # cockpit glass wrapping the nose + windows + flush doors
     sphere("CabinePiloto", (1.42, 0, 1.00), (0.30, 0.27, 0.17), VIDRO)
-    sphere("CabineMascara", (1.30, 0, 0.92), (0.34, 0.30, 0.20), PRINCIPAL)
+    sphere("CabineMascara", (1.30, 0, 0.92), (0.34, 0.30, 0.20), fus_m)
     sphere("CabineVidro", (1.48, 0, 1.02), (0.24, 0.24, 0.13), VIDRO)
     for sy in (0.332, -0.332):
         for i in range(9):
             sphere("Janela", (0.88 - i * 0.23, sy, 0.99), (0.052, 0.02, 0.052), VIDRO)
-        box("Porta", (1.08, sy * 0.99, 0.86), (0.085, 0.012, 0.19), PRINCIPAL, 0.01)
+        box("Porta", (1.08, sy * 0.99, 0.86), (0.085, 0.012, 0.19), fus_m, 0.01)
         box("PortaContorno", (1.08, sy * 1.005, 0.86), (0.095, 0.006, 0.20), DETALHE, 0.01)
-        box("PortaTras", (-1.02, sy * 0.99, 0.88), (0.085, 0.012, 0.19), PRINCIPAL, 0.01)
+        box("PortaTras", (-1.02, sy * 0.99, 0.88), (0.085, 0.012, 0.19), fus_m, 0.01)
     # swept, tapered wings (top-view polygon) with dihedral via two panels
     for s in (1, -1):
         flat_panel("Asa", [(0.42, s * 0.18), (-0.38, s * 0.18),
-                           (-0.62, s * 1.78), (-0.28, s * 1.82)],
-                   0.66, 0.055, MEIO)
-        flat_panel("AsaPonta", [(-0.28, s * 1.78), (-0.62, s * 1.78),
-                                (-0.70, s * 1.92), (-0.42, s * 1.94)],
-                   0.72, 0.04, TOPO)
+                           (-0.62, s * 1.78 * _span), (-0.28, s * 1.82 * _span)],
+                   0.66, 0.055, asa_m)
+        flat_panel("AsaPonta", [(-0.28, s * 1.78 * _span),
+                                (-0.62, s * 1.78 * _span),
+                                (-0.70, s * 1.92 * _span),
+                                (-0.42, s * 1.94 * _span)],
+                   0.72, 0.04, cauda_m)
         # small swept winglet, not a slab
         wl = profile("Winglet", [(-0.30, 0.70), (-0.62, 0.70), (-0.72, 0.98),
                                  (-0.52, 0.98)], 0.018, TOPO, bevel=0.008,
                      taper=0.9)
-        wl.location.y = s * 1.86
+        wl.location.y = s * 1.86 * _span
         # engine on a pylon under the wing, intake ring + fan disc
-        box("Pilone", (0.02, s * 0.88, 0.60), (0.20, 0.035, 0.14), MEIO, 0.015)
-        cyl("Motor", (0.05, s * 0.88, 0.44), 0.175, 0.58, SECUNDARIA, (0, math.radians(90), 0))
-        torus("AnelMotor", (0.34, s * 0.88, 0.44), 0.155, 0.028, CROMO, (0, math.radians(90), 0))
-        cyl("EntradaMotor", (0.33, s * 0.88, 0.44), 0.145, 0.03, ESCURA, (0, math.radians(90), 0))
-        sphere("ConeMotor", (0.36, s * 0.88, 0.44), (0.05, 0.05, 0.05), DETALHE)
-        sphere("LuzAsa", (-0.48, s * 1.90, 0.74), (0.045, 0.045, 0.045),
+        box("Pilone", (0.02, s * 0.88 * _span, 0.60), (0.20, 0.035, 0.14), asa_m, 0.015)
+        cyl("Motor", (0.05, s * 0.88 * _span, 0.44), 0.175, 0.58, faixa_m, (0, math.radians(90), 0))
+        torus("AnelMotor", (0.34, s * 0.88 * _span, 0.44), 0.155, 0.028, CROMO, (0, math.radians(90), 0))
+        cyl("EntradaMotor", (0.33, s * 0.88 * _span, 0.44), 0.145, 0.03, ESCURA, (0, math.radians(90), 0))
+        sphere("ConeMotor", (0.36, s * 0.88 * _span, 0.44), (0.05, 0.05, 0.05), DETALHE)
+        sphere("LuzAsa", (-0.48, s * 1.90 * _span, 0.74), (0.045, 0.045, 0.045),
                VERMELHO if s > 0 else mat("VerdeLuz", (0.02, 0.5, 0.05), 0.3))
     # tail: swept fin (side profile) + logo disc + tapered stabilizers
     profile("Leme", [(-1.28, 1.05), (-1.86, 1.08), (-1.92, 1.78),
-                     (-1.58, 1.80)], 0.035, TOPO, bevel=0.015, taper=0.85)
+                     (-1.58, 1.80)], 0.035, cauda_m, bevel=0.015, taper=0.85)
     for sy in (0.045, -0.045):
         cyl("LogoCauda", (-1.70, sy, 1.50), 0.14, 0.015, DETALHE, (math.radians(90), 0, 0))
     for s in (1, -1):
         flat_panel("Estabilizador", [(-1.42, s * 0.08), (-1.86, s * 0.08),
-                                     (-1.98, s * 0.78), (-1.72, s * 0.80)],
-                   1.04, 0.04, MEIO)
+                                     (-1.98, s * 0.78 * _span),
+                                     (-1.72, s * 0.80 * _span)],
+                   1.04, 0.04, asa_m)
     # landing gear with struts + twin wheels
     for (gx, gy) in ((1.02, 0), (-0.22, 0.40), (-0.22, -0.40)):
         cyl("TremPouso", (gx, gy, 0.30), 0.032, 0.42, CROMO)
         for dy in (0.055, -0.055):
             cyl("RodaAviao", (gx, gy + dy, 0.11), 0.11, 0.07, ESCURA, (math.radians(90), 0, 0))
             cyl("CuboAviao", (gx, gy + dy * 1.35, 0.11), 0.045, 0.02, CROMO, (math.radians(90), 0, 0))
-    sphere("Antena", (0.25, 0, 1.22), (0.10, 0.028, 0.065), SECUNDARIA)
-    sphere("Antena2", (-0.55, 0, 1.20), (0.08, 0.025, 0.055), SECUNDARIA)
+    sphere("Antena", (0.25, 0, 1.22), (0.10, 0.028, 0.065), faixa_m)
+    sphere("Antena2", (-0.55, 0, 1.20), (0.08, 0.025, 0.055), faixa_m)
 
 def build_barco():
     if SUB == "lancha":
@@ -2129,8 +2549,14 @@ def build_barco():
         sphere("LuzProa", (1.34, 0, 0.50), (0.045, 0.045, 0.045), BRANCO)
         padrao_flancos(-1.15, 0.95, 0.452, 0.18, 0.50)
         return
-    # hull along X, bow at +X; base region color below, stripe above
-    profile("Casco", [(-1.20, 0.62), (0.75, 0.62), (1.38, 0.42), (1.05, 0.14), (0.2, 0.02), (-0.85, 0.04), (-1.22, 0.30)], 0.42, BASEC, bevel=0.05, taper=0.72)
+    # hull along X, bow at +X; per-piece colors + mast height from
+    # the photo aspect (tall narrow photo = taller rig, rodada 11)
+    casco_m = pmat("CascoCor", "casco", "paint", BASEC, 0.4, 0.05)
+    vela_m = pmat("VelaCor", "vela", "fabric", BRANCO, 0.85)
+    cabine_m = pmat("CabineBarcoCor", "cabine", "wood", MEIO, 0.7)
+    mastro_m = pmat("MastroCor", "mastro", "wood", MARROM, 0.8)
+    _rig = clamp(1.05 / max(MED.get("aspect", 1.05), 0.45), 0.82, 1.22)
+    profile("Casco", [(-1.20, 0.62), (0.75, 0.62), (1.38, 0.42), (1.05, 0.14), (0.2, 0.02), (-0.85, 0.04), (-1.22, 0.30)], 0.42, casco_m, bevel=0.05, taper=0.72)
     box("FaixaCasco", (-0.05, 0, 0.56), (1.18, 0.435, 0.07), SECUNDARIA, 0.03)
     box("Conves", (-0.05, 0, 0.66), (1.15, 0.40, 0.05), DETALHE, 0.02)
     for sy in (0.43, -0.43):
@@ -2140,7 +2566,7 @@ def build_barco():
             cyl("VigiaVidro", (-0.75 + i * 0.42, sy * 1.02, 0.38), 0.04, 0.03, VIDRO,
                 (math.radians(90), 0, 0))
     # cabin with windows + roof
-    box("Cabine", (-0.55, 0, 0.92), (0.48, 0.32, 0.24), MEIO, 0.05)
+    box("Cabine", (-0.55, 0, 0.92), (0.48, 0.32, 0.24), cabine_m, 0.05)
     soft_box("TetoCabine", (-0.55, 0, 1.19), (0.52, 0.36, 0.05), TOPO, power=0.55)
     box("JanelaFrenteCabine", (-0.06, 0, 0.98), (0.015, 0.20, 0.11), VIDRO, 0.008)
     for sy in (0.325, -0.325):
@@ -2150,21 +2576,23 @@ def build_barco():
     cyl("Chamine", (-0.95, 0.15, 1.32), 0.07, 0.30, SECUNDARIA)
     torus("Boia", (-0.55, -0.36, 0.95), 0.13, 0.045, VERMELHO, (math.radians(90), 0, 0))
     # mast + sail + boom + flag
-    cyl("Mastro", (0.45, 0, 1.55), 0.035, 1.9, MARROM)
-    sphere("TopoMastro", (0.45, 0, 2.52), (0.045, 0.045, 0.045), DETALHE)
+    _mast_top = 0.62 + 1.90 * _rig
+    cyl("Mastro", (0.45, 0, (0.62 + _mast_top) / 2), 0.035,
+        _mast_top - 0.62, mastro_m)
+    sphere("TopoMastro", (0.45, 0, _mast_top + 0.02), (0.045, 0.045, 0.045), DETALHE)
     # curved sails: side profile with belly, thin across Y
-    profile("Vela", [(0.44, 2.42), (0.30, 1.85), (0.06, 1.25),
-                     (-0.30, 0.88), (0.44, 0.86)], 0.022, BRANCO,
-            bevel=0.008, taper=0.92)
+    profile("Vela", [(0.44, _mast_top - 0.10), (0.30, 0.86 + 0.99 * _rig),
+                     (0.06, 0.86 + 0.39 * _rig), (-0.30, 0.88), (0.44, 0.86)],
+            0.022, vela_m, bevel=0.008, taper=0.92)
     profile("VelaFaixa", [(0.40, 1.62), (0.18, 1.30), (-0.10, 1.02),
                           (0.40, 1.02)], 0.026, TOPO, bevel=0.006, taper=0.92)
-    profile("VelaFrente", [(0.46, 2.30), (0.78, 1.70), (1.06, 0.92),
-                           (0.52, 0.90)], 0.020, SECUNDARIA,
+    profile("VelaFrente", [(0.46, _mast_top - 0.22), (0.78, 0.90 + 0.80 * _rig),
+                           (1.06, 0.92), (0.52, 0.90)], 0.020, vela_m,
             bevel=0.008, taper=0.92)
-    tube("Retranca", (0.45, 0, 0.82), (-0.35, 0, 0.86), 0.025, MARROM)
-    tube("Estai", (0.45, 0, 2.45), (1.25, 0, 0.70), 0.012, ESCURA)
-    tube("EstaiTras", (0.45, 0, 2.45), (-1.15, 0, 0.70), 0.012, ESCURA)
-    box("Bandeira", (0.58, 0, 2.42), (0.16, 0.012, 0.09), TOPO, 0.01)
+    tube("Retranca", (0.45, 0, 0.82), (-0.35, 0, 0.86), 0.025, mastro_m)
+    tube("Estai", (0.45, 0, _mast_top - 0.07), (1.25, 0, 0.70), 0.012, ESCURA)
+    tube("EstaiTras", (0.45, 0, _mast_top - 0.07), (-1.15, 0, 0.70), 0.012, ESCURA)
+    box("Bandeira", (0.58, 0, _mast_top - 0.10), (0.16, 0.012, 0.09), TOPO, 0.01)
     # railing posts + anchor
     for sx in (-1.05, -0.4, 0.3, 0.95):
         for sy in (0.38, -0.38):
@@ -2183,28 +2611,33 @@ def build_barco():
 
 
 def build_bicicleta():
-    # thin wheels along X + tube frame in principal color
+    # thin wheels along X; frame/saddle/basket colors sampled per
+    # piece (lilac basket was painting the frame, rodada 11)
+    quadro_m = pmat("QuadroCor", "quadro", "paint", PRINCIPAL, 0.32, 0.05)
+    selim_m = pmat("SelimCor", "selim", "leather", ESCURA, 0.7)
+    cesta_m = pmat("CestaCor", "cesta", "plastic", DETALHE, 0.6)
+    _wr = clamp(MED.get("roda_dir", {}).get("diam_w", 0.30) * 1.35, 0.34, 0.46)
     for sx in (0.82, -0.82):
-        torus("PneuBike", (sx, 0, 0.42), 0.40, 0.034, ESCURA, (math.radians(90), 0, 0))
-        torus("AroBike", (sx, 0, 0.42), 0.365, 0.015, CROMO, (math.radians(90), 0, 0))
-        cyl("CuboBike", (sx, 0, 0.42), 0.035, 0.08, DETALHE, (math.radians(90), 0, 0))
+        torus("PneuBike", (sx, 0, _wr), _wr - 0.02, 0.034, ESCURA, (math.radians(90), 0, 0))
+        torus("AroBike", (sx, 0, _wr), _wr - 0.055, 0.015, CROMO, (math.radians(90), 0, 0))
+        cyl("CuboBike", (sx, 0, _wr), 0.035, 0.08, DETALHE, (math.radians(90), 0, 0))
         for i in range(12):
             a = i * math.radians(30)
-            tube("RaioBike", (sx, 0.012 if i % 2 else -0.012, 0.42),
-                 (sx + math.cos(a) * 0.36, 0, 0.42 + math.sin(a) * 0.36), 0.005, CROMO)
+            tube("RaioBike", (sx, 0.012 if i % 2 else -0.012, _wr),
+                 (sx + math.cos(a) * (_wr - 0.06), 0, _wr + math.sin(a) * (_wr - 0.06)), 0.005, CROMO)
         # partial fender arc over the top of the wheel (not a full ring)
-        arc_panel("ParalamaBike", (sx, 0, 0.42), 0.445, 0.075, 0.014,
+        arc_panel("ParalamaBike", (sx, 0, _wr), _wr + 0.025, 0.075, 0.014,
                   18, 162, SECUNDARIA)
     bb = (-0.08, 0, 0.42)      # bottom bracket
     seat_t = (-0.38, 0, 1.02)
     head_t = (0.58, 0, 1.00)
-    tube("QuadroSuperior", seat_t, head_t, 0.032, PRINCIPAL)
-    tube("QuadroDiagonal", bb, head_t, 0.034, PRINCIPAL)
-    tube("QuadroSelim", bb, seat_t, 0.030, PRINCIPAL)
+    tube("QuadroSuperior", seat_t, head_t, 0.032, quadro_m)
+    tube("QuadroDiagonal", bb, head_t, 0.034, quadro_m)
+    tube("QuadroSelim", bb, seat_t, 0.030, quadro_m)
     for sy in (0.035, -0.035):
         tube("GarfoBike", (head_t[0], sy, head_t[2]), (0.82, sy, 0.42), 0.018, SECUNDARIA)
-        tube("TraseiraSup", (seat_t[0], sy, seat_t[2]), (-0.82, sy, 0.42), 0.014, PRINCIPAL)
-        tube("TraseiraInf", (bb[0], sy, bb[2]), (-0.82, sy, 0.42), 0.014, PRINCIPAL)
+        tube("TraseiraSup", (seat_t[0], sy, seat_t[2]), (-0.82, sy, 0.42), 0.014, quadro_m)
+        tube("TraseiraInf", (bb[0], sy, bb[2]), (-0.82, sy, 0.42), 0.014, quadro_m)
     tube("Corrente", (bb[0], 0.05, bb[2] + 0.09), (-0.82, 0.05, 0.48), 0.011, ESCURA)
     tube("CorrenteBaixo", (bb[0], 0.05, bb[2] - 0.09), (-0.82, 0.05, 0.36), 0.011, ESCURA)
     cyl("Coroa", (bb[0], 0.045, bb[2]), 0.11, 0.02, DETALHE, (math.radians(90), 0, 0))
@@ -2215,8 +2648,8 @@ def build_bicicleta():
             (0.09, 0.07, 0.02), ESCURA, 0.008)
     cyl("Canote", (-0.40, 0, 1.08), 0.022, 0.18, CROMO, (0, math.radians(12), 0))
     # saddle: wide back, narrow nose pointing forward
-    sphere("SelimTras", (-0.50, 0, 1.20), (0.11, 0.095, 0.04), ESCURA)
-    sphere("SelimBico", (-0.34, 0, 1.19), (0.13, 0.04, 0.03), ESCURA)
+    sphere("SelimTras", (-0.50, 0, 1.20), (0.11, 0.095, 0.04), selim_m)
+    sphere("SelimBico", (-0.34, 0, 1.19), (0.13, 0.04, 0.03), selim_m)
     tube("Avanco", head_t, (0.55, 0, 1.14), 0.024, CROMO)
     cyl("GuidaoBike", (0.55, 0, 1.16), 0.021, 0.58, CROMO, (math.radians(90), 0, 0))
     for sy in (0.26, -0.26):
@@ -2229,12 +2662,12 @@ def build_bicicleta():
     # woven front basket: slatted, tapered, smaller than the wheel
     for i in range(5):
         yy = -0.16 + i * 0.08
-        box("CestaRipinha", (0.93, yy, 0.86), (0.012, 0.018, 0.13), DETALHE, 0.005)
+        box("CestaRipinha", (0.93, yy, 0.86), (0.012, 0.018, 0.13), cesta_m, 0.005)
     for zz in (0.76, 0.86, 0.96):
-        box("CestaFaixa", (0.93, 0, zz), (0.012, 0.19, 0.022), DETALHE, 0.005)
+        box("CestaFaixa", (0.93, 0, zz), (0.012, 0.19, 0.022), cesta_m, 0.005)
         for sy in (0.19, -0.19):
-            box("CestaLateral", (0.85, sy, zz), (0.09, 0.012, 0.022), DETALHE, 0.005)
-    box("CestaFundo", (0.85, 0, 0.74), (0.09, 0.18, 0.015), DETALHE, 0.005)
+            box("CestaLateral", (0.85, sy, zz), (0.09, 0.012, 0.022), cesta_m, 0.005)
+    box("CestaFundo", (0.85, 0, 0.74), (0.09, 0.18, 0.015), cesta_m, 0.005)
     box("CestaBorda", (0.85, 0, 0.99), (0.10, 0.20, 0.02), SECUNDARIA, 0.008)
     tube("SuporteCesta", (0.78, 0.10, 0.78), (0.82, 0.03, 0.45), 0.012, CROMO)
     tube("SuporteCesta", (0.78, -0.10, 0.78), (0.82, -0.03, 0.45), 0.012, CROMO)
@@ -2247,77 +2680,158 @@ def build_bicicleta():
     tube("DescansoBike", (-0.15, 0.10, 0.40), (-0.30, 0.34, 0.02), 0.016, CROMO)
 
 def build_robo():
-    # boxy robot facing -Y; head=top region, torso=middle, legs=base
-    box("CabecaRobo", (0, 0, 1.62), (0.35, 0.31, 0.31), TOPO, 0.10)
-    box("Visor", (0, -0.30, 1.68), (0.26, 0.03, 0.16), ESCURA, 0.05)
-    for sx in (0.13, -0.13):
-        sphere("OlhoRobo", (sx, -0.325, 1.70), (0.055, 0.028, 0.07),
-               mat("OlhoBrilha", col("detalhe", (0.1, 0.8, 0.9)), 0.15))
-        sphere("BrilhoOlho", (sx + 0.018, -0.35, 1.735), (0.014, 0.008, 0.014), BRANCO)
-    for i in range(4):
-        box("BocaGrade", (-0.09 + i * 0.06, -0.305, 1.46), (0.016, 0.012, 0.05), CROMO, 0.004)
-    for sx in (0.38, -0.38):
-        cyl("OrelhaRobo", (sx, 0, 1.62), 0.095, 0.09, SECUNDARIA, (0, math.radians(90), 0))
-        cyl("OrelhaCentro", (sx * 1.10, 0, 1.62), 0.048, 0.05, DETALHE, (0, math.radians(90), 0))
-    cyl("AntenaRobo", (0, 0, 2.02), 0.018, 0.22, CROMO)
-    sphere("AntenaBola", (0, 0, 2.16), (0.055, 0.055, 0.055), VERMELHO)
-    cyl("PescocoRobo", (0, 0, 1.26), 0.11, 0.14, DETALHE)
-    torus("AnelPescoco", (0, 0, 1.30), 0.12, 0.022, SECUNDARIA)
-    torus("AnelPescoco", (0, 0, 1.22), 0.12, 0.022, SECUNDARIA)
-    box("TorsoRobo", (0, 0, 0.92), (0.41, 0.31, 0.35), MEIO, 0.09)
-    for vx in (-0.30, 0.30):  # side vents
-        for vz in (0.80, 0.90, 1.00):
-            box("RespiroRobo", (vx, -0.305, vz), (0.05, 0.012, 0.018), ESCURA, 0.005)
-    box("PainelPeito", (0, -0.30, 0.98), (0.26, 0.025, 0.22), ESCURA, 0.02)
-    for i, bm in enumerate((VERMELHO, AMBAR, mat("BotaoVerde", (0.05, 0.6, 0.1), 0.3))):
-        cyl("Botao", (-0.13 + i * 0.13, -0.33, 1.04), 0.04, 0.03, bm, (math.radians(90), 0, 0))
-    box("TelaPeito", (0, -0.33, 0.84), (0.16, 0.015, 0.07),
-        mat("Tela", col("detalhe", (0.1, 0.8, 0.9)), 0.2), 0.008)
-    box("CintoRobo", (0, 0, 0.60), (0.38, 0.29, 0.06), SECUNDARIA, 0.02)
-    cyl("Fivela", (0, -0.30, 0.60), 0.055, 0.03, DETALHE, (math.radians(90), 0, 0))
+    # parametric robot facing -Y (rodada 10): head/torso/leg
+    # proportions, per-piece colors, antenna and eye shape measured
+    # from the photo; defaults reproduce the old fixed robot
+    aspect = MED.get("aspect", 0.55)
+    H = 2.16
+    head_frac = clamp(MED.get("cabeca_frac", 0.30), 0.20, 0.42)
+    head_h = head_frac * H * 0.62
+    head_hw = clamp(MED.get("cabeca_largura_frac", 0.62) * aspect * 0.62,
+                    0.20, 0.48)
+    leg_frac = clamp(1.0 - MED.get("perna_inicio_frac", 0.72), 0.16, 0.42)
+    leg_h = leg_frac * H * 0.72
+    torso_h = max(0.34, H - head_h - leg_h - 0.30)
+    torso_hw = clamp(MED.get("ombro_largura_frac", 0.75) * aspect * 0.55,
+                     0.30, 0.52)
+    head_m = pmat("CabecaRoboCor", "cabeca", "metal", TOPO, 0.35, 0.6)
+    torso_m = pmat("TorsoRoboCor", "torso", "metal", MEIO, 0.35, 0.6)
+    arm_m = pmat("BracoRoboCor", "braco", "metal", MEIO, 0.4, 0.6)
+    leg_m = pmat("PernaRoboCor", "perna", "metal", BASEC, 0.4, 0.6)
+    eye_m = pmat("OlhoRoboCor", "olho", "glass",
+                 mat("OlhoBrilhaPadrao", col("detalhe", (0.1, 0.8, 0.9)), 0.15),
+                 0.15)
+    ant_m = pmat("AntenaPontaCor", "antena_ponta", "plastic", VERMELHO, 0.3)
+    z_leg_top = leg_h + 0.10
+    z_torso = z_leg_top + torso_h / 2 + 0.05
+    z_head = z_leg_top + torso_h + 0.16 + head_h / 2
+    # head: faceted rounded box, width/height from the photo
+    box("CabecaRobo", (0, 0, z_head), (head_hw, head_hw * 0.88, head_h / 2),
+        head_m, min(0.10, head_h * 0.22))
+    # face: visor band with bright slits, or round eyes on dark panel
+    visor = DET.get("olho_forma") == "visor"
+    face_y = -head_hw * 0.88
+    if visor:
+        box("Visor", (0, face_y - 0.01, z_head + head_h * 0.08),
+            (head_hw * 0.78, 0.03, head_h * 0.20), ESCURA, 0.04)
+        for sx in (head_hw * 0.38, -head_hw * 0.38):
+            box("OlhoVisor", (sx, face_y - 0.045, z_head + head_h * 0.08),
+                (head_hw * 0.22, 0.012, head_h * 0.07), eye_m, 0.02)
+    else:
+        box("Visor", (0, face_y - 0.01, z_head + head_h * 0.10),
+            (head_hw * 0.74, 0.03, head_h * 0.24), ESCURA, 0.05)
+        for sx in (head_hw * 0.38, -head_hw * 0.38):
+            sphere("OlhoRobo", (sx, face_y - 0.035, z_head + head_h * 0.12),
+                   (head_hw * 0.16, 0.028, head_h * 0.13), eye_m)
+            sphere("BrilhoOlho", (sx + 0.018, face_y - 0.06,
+                                  z_head + head_h * 0.17),
+                   (0.014, 0.008, 0.014), BRANCO)
+    for i in range(4):  # mouth grille
+        box("BocaGrade", (-0.09 + i * 0.06, face_y - 0.015,
+                          z_head - head_h * 0.30),
+            (0.016, 0.012, head_h * 0.10), CROMO, 0.004)
+    for sx in (head_hw + 0.03, -head_hw - 0.03):  # ear discs
+        cyl("OrelhaRobo", (sx, 0, z_head), head_h * 0.20, 0.09,
+            SECUNDARIA, (0, math.radians(90), 0))
+        cyl("OrelhaCentro", (sx * 1.06, 0, z_head), head_h * 0.10, 0.05,
+            DETALHE, (0, math.radians(90), 0))
+    # antenna only when detected (default on for old JSONs)
+    if DET.get("antena", True):
+        cyl("AntenaRobo", (0, 0, z_head + head_h / 2 + 0.10), 0.018, 0.22, CROMO)
+        sphere("AntenaBola", (0, 0, z_head + head_h / 2 + 0.24),
+               (0.055, 0.055, 0.055), ant_m)
+    cyl("PescocoRobo", (0, 0, z_head - head_h / 2 - 0.05), 0.11, 0.14, DETALHE)
+    torus("AnelPescoco", (0, 0, z_head - head_h / 2 - 0.02), 0.12, 0.022, SECUNDARIA)
+    # torso with chest panel, buttons, vents, belt
+    box("TorsoRobo", (0, 0, z_torso), (torso_hw, torso_hw * 0.76, torso_h / 2),
+        torso_m, 0.09)
+    chest_y = -torso_hw * 0.76
+    for vx in (-torso_hw * 0.72, torso_hw * 0.72):
+        for vz in (z_torso - torso_h * 0.22, z_torso, z_torso + torso_h * 0.22):
+            box("RespiroRobo", (vx, chest_y - 0.005, vz),
+                (0.05, 0.012, 0.018), ESCURA, 0.005)
+    box("PainelPeito", (0, chest_y - 0.01, z_torso + torso_h * 0.08),
+        (torso_hw * 0.62, 0.025, torso_h * 0.30), ESCURA, 0.02)
+    for i, bm in enumerate((VERMELHO, AMBAR,
+                            mat("BotaoVerde", (0.05, 0.6, 0.1), 0.3))):
+        cyl("Botao", (-0.13 + i * 0.13, chest_y - 0.04,
+                      z_torso + torso_h * 0.20), 0.04, 0.03, bm,
+            (math.radians(90), 0, 0))
+    box("TelaPeito", (0, chest_y - 0.04, z_torso - torso_h * 0.08),
+        (torso_hw * 0.38, 0.015, torso_h * 0.10), eye_m, 0.008)
+    box("CintoRobo", (0, 0, z_leg_top + 0.02),
+        (torso_hw * 0.92, torso_hw * 0.70, 0.06), SECUNDARIA, 0.02)
+    cyl("Fivela", (0, chest_y + 0.01, z_leg_top + 0.02), 0.055, 0.03,
+        DETALHE, (math.radians(90), 0, 0))
+    # arms: length/thickness follow torso+leg proportions (tall-thin
+    # robot gets long thin arms, short-wide gets short thick arms)
+    arm_len = clamp(torso_h + leg_h * 0.55, 0.55, 1.15)
+    arm_r = clamp(torso_hw * 0.20, 0.055, 0.105)
+    sh_z = z_torso + torso_h * 0.34
     for s in (1, -1):
-        sphere("Ombro", (s * 0.47, 0, 1.16), (0.14, 0.14, 0.14), SECUNDARIA)
-        torus("AnelOmbro", (s * 0.52, 0, 1.04), 0.095, 0.024, DETALHE)
-        cyl("BracoSup", (s * 0.55, 0, 0.92), 0.085, 0.38, MEIO, (0, 0, math.radians(8 * s)))
-        sphere("Cotovelo", (s * 0.58, 0, 0.72), (0.09, 0.09, 0.09), DETALHE)
-        cyl("BracoInf", (s * 0.60, 0, 0.52), 0.075, 0.34, TOPO, (0, 0, math.radians(4 * s)))
+        sh_x = s * (torso_hw + arm_r * 0.9)
+        sphere("Ombro", (sh_x, 0, sh_z), (arm_r * 1.65,) * 3, SECUNDARIA)
+        torus("AnelOmbro", (sh_x + s * 0.04, 0, sh_z - arm_len * 0.16),
+              arm_r * 1.1, 0.024, DETALHE)
+        cyl("BracoSup", (sh_x + s * 0.05, 0, sh_z - arm_len * 0.26),
+            arm_r, arm_len * 0.48, arm_m, (0, 0, math.radians(6 * s)))
+        sphere("Cotovelo", (sh_x + s * 0.08, 0, sh_z - arm_len * 0.52),
+               (arm_r * 1.05,) * 3, DETALHE)
+        cyl("BracoInf", (sh_x + s * 0.10, 0, sh_z - arm_len * 0.76),
+            arm_r * 0.88, arm_len * 0.44, head_m, (0, 0, math.radians(4 * s)))
         for a in (-25, 0, 25):
-            cone("GarraRobo", (s * 0.62 + math.sin(math.radians(a)) * 0.07, 0, 0.30),
+            cone("GarraRobo",
+                 (sh_x + s * 0.11 + math.sin(math.radians(a)) * 0.07, 0,
+                  sh_z - arm_len - 0.02),
                  0.028, 0.16, CROMO, (0, math.radians(180 + a * 0.4), 0))
-        cyl("PernaRobo", (s * 0.20, 0, 0.32), 0.11, 0.44, BASEC)
-        torus("AnelTornozelo", (s * 0.20, 0, 0.16), 0.115, 0.024, DETALHE)
-        sphere("Joelho", (s * 0.20, -0.09, 0.34), (0.09, 0.055, 0.09), DETALHE)
-        box("PeRobo", (s * 0.20, -0.06, 0.06), (0.16, 0.24, 0.06), SECUNDARIA, 0.03)
-        box("SolaRobo", (s * 0.20, -0.06, 0.015), (0.165, 0.245, 0.018), ESCURA, 0.008)
-    box("MochilaRobo", (0, 0.36, 0.98), (0.30, 0.10, 0.34), SECUNDARIA, 0.04)
-    for sx in (0.16, -0.16):
-        cyl("TanqueCostas", (sx, 0.42, 1.02), 0.07, 0.44, DETALHE)
+        # legs + feet sized by measured leg fraction
+        leg_x = s * torso_hw * 0.48
+        cyl("PernaRobo", (leg_x, 0, leg_h / 2 + 0.08),
+            clamp(torso_hw * 0.26, 0.07, 0.13), leg_h, leg_m)
+        torus("AnelTornozelo", (leg_x, 0, 0.16),
+              clamp(torso_hw * 0.27, 0.075, 0.135), 0.024, DETALHE)
+        sphere("Joelho", (leg_x, -torso_hw * 0.22, leg_h * 0.55 + 0.06),
+               (0.09, 0.055, 0.09), DETALHE)
+        box("PeRobo", (leg_x, -0.06, 0.06),
+            (torso_hw * 0.38, 0.24, 0.06), SECUNDARIA, 0.03)
+        box("SolaRobo", (leg_x, -0.06, 0.015),
+            (torso_hw * 0.39, 0.245, 0.018), ESCURA, 0.008)
+    box("MochilaRobo", (0, torso_hw * 0.88, z_torso + 0.04),
+        (torso_hw * 0.72, 0.10, torso_h * 0.46), SECUNDARIA, 0.04)
+    for sx in (torso_hw * 0.38, -torso_hw * 0.38):
+        cyl("TanqueCostas", (sx, torso_hw * 1.02, z_torso + 0.08),
+            0.07, torso_h * 0.62, DETALHE)
 
 
 
 def build_dinossauro():
-    # T-rex-ish profile along X, head at +X, green principal
-    sphere("CorpoDino", (-0.05, 0, 0.88), (0.72, 0.40, 0.46), PRINCIPAL)
-    sphere("PeitoDino", (0.42, 0, 0.92), (0.40, 0.34, 0.40), PRINCIPAL)
-    sphere("BarrigaDino", (0.05, 0, 0.64), (0.56, 0.33, 0.32), SECUNDARIA)
-    for (px, py, pz, ps) in ((-0.35, 0.36, 1.02, 0.15), (0.22, -0.37, 0.94, 0.12),
-                             (-0.05, 0.38, 0.74, 0.10), (-0.55, -0.33, 0.90, 0.11)):
-        sphere("ManchaDino", (px, py, pz), (ps, ps * 0.28, ps * 0.8), EXTRA)
+    # T-rex-ish profile along X, head at +X; per-piece colors and
+    # spots only when the photo pattern is spots (rodada 11)
+    corpo_m = pmat("CorpoDinoCor", "corpo", "scales", PRINCIPAL, 0.55)
+    barriga_m = pmat("BarrigaDinoCor", "barriga", "scales", SECUNDARIA, 0.55)
+    placa_m = pmat("PlacaDinoCor", "placa", "scales", DETALHE, 0.5)
+    sphere("CorpoDino", (-0.05, 0, 0.88), (0.72, 0.38, 0.44), corpo_m)
+    sphere("PeitoDino", (0.42, 0, 0.92), (0.40, 0.32, 0.38), corpo_m)
+    sphere("BarrigaDino", (0.05, 0, 0.64), (0.56, 0.31, 0.30), barriga_m)
+    if PADRAO == "manchas":
+        for (px, py, pz, ps) in ((-0.35, 0.35, 1.02, 0.15), (0.22, -0.36, 0.94, 0.12),
+                                 (-0.05, 0.37, 0.74, 0.10), (-0.55, -0.32, 0.90, 0.11)):
+            sphere("ManchaDino", (px, py, pz), (ps, ps * 0.28, ps * 0.8), PADRAO_M)
     # back plates in detail color, bigger over the hips
     for i in range(7):
         px = 0.58 - i * 0.23
         pz = 1.30 - abs(i - 3) * 0.06
         scale_about(cone("PlacaCostas", (px, 0, pz), 0.115,
-                         0.34 - abs(i - 3) * 0.035, DETALHE,
+                         0.34 - abs(i - 3) * 0.035, placa_m,
                          (0, math.radians(-14), 0)),
                     (px, 0, pz), (1.0, 0.32, 1.0))
     # neck + tapered head (profile) + jaw + teeth
-    tube("PescocoDino", (0.42, 0, 0.95), (0.82, 0, 1.28), 0.25, PRINCIPAL, r2=0.21)
+    tube("PescocoDino", (0.42, 0, 0.95), (0.82, 0, 1.28), 0.24, corpo_m, r2=0.20)
     profile("CabecaDino", [(0.72, 1.22), (0.78, 1.58), (1.05, 1.70),
                            (1.42, 1.58), (1.62, 1.40), (1.58, 1.26),
-                           (1.20, 1.20)], 0.24, PRINCIPAL, bevel=0.05, taper=0.78)
+                           (1.20, 1.20)], 0.23, corpo_m, bevel=0.05, taper=0.78)
     profile("Mandibula", [(0.86, 1.20), (1.52, 1.18), (1.58, 1.08),
-                          (1.05, 1.04)], 0.19, SECUNDARIA, bevel=0.035, taper=0.8)
+                          (1.05, 1.04)], 0.19, barriga_m, bevel=0.035, taper=0.8)
     sphere("LinguaDino", (1.38, 0, 1.16), (0.14, 0.09, 0.035),
            mat("RosaDino", (0.72, 0.22, 0.32), 0.45))
     for i in range(7):
@@ -2327,29 +2841,29 @@ def build_dinossauro():
         cone("DenteBaixo", (1.12 + i * 0.075, 0.12, 1.17), 0.016, 0.06, BRANCO)
         cone("DenteBaixo", (1.12 + i * 0.075, -0.12, 1.17), 0.016, 0.06, BRANCO)
     for sy in (0.21, -0.21):
-        sphere("CristaOlho", (1.02, sy, 1.62), (0.13, 0.06, 0.07), EXTRA)
+        sphere("CristaOlho", (1.02, sy, 1.62), (0.13, 0.06, 0.07), placa_m)
         sphere("OlhoDinoBranco", (1.04, sy, 1.55), (0.068, 0.045, 0.068), BRANCO)
         sphere("OlhoDino", (1.08, sy * 1.06, 1.55), (0.036, 0.028, 0.036), ESCURA)
         sphere("BrilhoOlhoDino", (1.10, sy * 1.10, 1.58), (0.013, 0.01, 0.013), BRANCO)
         sphere("Narina", (1.54, sy * 0.42, 1.46), (0.028, 0.028, 0.028), ESCURA)
-        sphere("BochechaDino", (0.92, sy * 1.05, 1.34), (0.10, 0.04, 0.09), SECUNDARIA)
+        sphere("BochechaDino", (0.92, sy * 1.05, 1.34), (0.10, 0.04, 0.09), barriga_m)
     # smooth tapering tail: overlapping segments, no steps
     tail = [((-0.60, 0, 0.90), 0.30), ((-0.95, 0, 0.82), 0.24),
             ((-1.30, 0, 0.73), 0.185), ((-1.62, 0, 0.65), 0.135),
             ((-1.90, 0, 0.58), 0.09)]
     for (loc, r) in tail:
-        sphere("RaboDino", loc, (r * 1.5, r, r), PRINCIPAL)
-    cone("PontaRaboDino", (-2.12, 0, 0.55), 0.075, 0.34, PRINCIPAL,
+        sphere("RaboDino", loc, (r * 1.5, r, r), corpo_m)
+    cone("PontaRaboDino", (-2.12, 0, 0.55), 0.075, 0.34, corpo_m,
          (0, math.radians(100), 0))
     # big hind legs: thigh + shin + foot + claws, tiny arms
     for sy in (0.27, -0.27):
-        sphere("CoxaDino", (-0.22, sy, 0.52), (0.26, 0.17, 0.34), PRINCIPAL)
-        cyl("CanelaDino", (-0.10, sy, 0.18), 0.115, 0.36, PRINCIPAL, r2=0.09)
-        sphere("PeDino", (0.03, sy, 0.055), (0.21, 0.13, 0.06), SECUNDARIA)
+        sphere("CoxaDino", (-0.22, sy, 0.52), (0.26, 0.17, 0.34), corpo_m)
+        cyl("CanelaDino", (-0.10, sy, 0.18), 0.11, 0.36, corpo_m, r2=0.085)
+        sphere("PeDino", (0.03, sy, 0.055), (0.21, 0.13, 0.06), barriga_m)
         for i in range(3):
             cone("GarraDino", (0.26, sy + (i - 1) * 0.085, 0.04), 0.028, 0.13, BRANCO,
                  (0, math.radians(100), 0))
-        tube("Bracinho", (0.50, sy * 0.82, 0.80), (0.68, sy * 0.88, 0.60), 0.052, PRINCIPAL, r2=0.04)
+        tube("Bracinho", (0.50, sy * 0.82, 0.80), (0.68, sy * 0.88, 0.60), 0.052, corpo_m, r2=0.04)
         for i in range(2):
             cone("GarraBracinho", (0.72, sy * 0.88 + (i - 0.5) * 0.05, 0.54), 0.015, 0.07,
                  BRANCO, (0, math.radians(150), 0))
@@ -2359,11 +2873,20 @@ def build_casa():
     sobrado = SUB == "sobrado"
     wh = 0.94 if sobrado else 0.62       # wall half-height
     rz = 2 * wh - 0.02                   # roof base height
-    box("Paredes", (0, 0, wh), (0.85, 0.68, wh), MEIO, 0.03)
+    parede_m = pmat("ParedeCor", "parede", "plaster", MEIO, 0.85)
+    telhado_m = pmat("TelhadoCor", "telhado", "roof", TOPO, 0.8)
+    porta_m = pmat("PortaCor", "porta", "wood", DETALHE, 0.65)
+    box("Paredes", (0, 0, wh), (0.85, 0.68, wh), parede_m, 0.03)
+    for _sz in (0.30, 0.58, 0.86):  # siding lines, faceted finish
+        if _sz < 2 * wh - 0.15:
+            box("RevestimentoParede", (0, -0.685, _sz), (0.85, 0.012, 0.014),
+                parede_m, 0.004)
     if sobrado:  # floor band between storeys
         box("LajeEntreAndares", (0, 0, 0.94), (0.88, 0.71, 0.045), BRANCO, 0.015)
-    box("Fundacao", (0, 0, 0.07), (0.90, 0.73, 0.08), BASEC, 0.02)
-    roof_prism("Telhado", (0, 0, rz), 1.02, 0.86, 0.62, TOPO)
+    fund_m = shade_mat("FundacaoCor", "parede", 0.52, "plaster",
+                       col("regiao_base", (0.4, 0.4, 0.4)), 0.85)
+    box("Fundacao", (0, 0, 0.07), (0.90, 0.73, 0.08), fund_m, 0.02)
+    roof_prism("Telhado", (0, 0, rz), 1.02, 0.86, 0.62, telhado_m)
     telha_m = mat("TelhaLinhaCor",
                   tuple(c * 0.55 for c in col("regiao_topo", (0.5, 0.15, 0.08))),
                   0.8, 0.0, "roof", 2.0)
@@ -2379,13 +2902,13 @@ def build_casa():
     box("ChamineTopo", (0.55, 0.18, rz + 0.76), (0.16, 0.16, 0.05), ESCURA, 0.015)
     # door + frame + knob + steps + porch roof
     box("MolduraPorta", (0, -0.685, 0.52), (0.24, 0.03, 0.52), BRANCO, 0.015)
-    box("Porta", (0, -0.70, 0.50), (0.19, 0.025, 0.47), DETALHE, 0.012)
+    box("Porta", (0, -0.70, 0.50), (0.19, 0.025, 0.47), porta_m, 0.012)
     box("JanelaPorta", (0, -0.72, 0.78), (0.11, 0.015, 0.14), VIDRO, 0.008)
     sphere("MacanetaCasa", (0.13, -0.74, 0.50), (0.035, 0.035, 0.035), DETALHE)
-    box("Marquise", (0, -0.82, 1.10), (0.38, 0.20, 0.035), TOPO, 0.015,
+    box("Marquise", (0, -0.82, 1.10), (0.38, 0.20, 0.035), telhado_m, 0.015,
         rot=(math.radians(14), 0, 0))
-    box("Degrau1", (0, -0.84, 0.10), (0.34, 0.18, 0.10), BASEC, 0.02)
-    box("Degrau2", (0, -0.98, 0.04), (0.38, 0.16, 0.045), BASEC, 0.015)
+    box("Degrau1", (0, -0.84, 0.10), (0.34, 0.18, 0.10), fund_m, 0.02)
+    box("Degrau2", (0, -0.98, 0.04), (0.38, 0.16, 0.045), fund_m, 0.015)
     # windows front + sides with frames, cross bars, shutters, sills
     def janela(x, y, z, ry=0):
         box("MolduraJanela", (x, y, z), (0.20, 0.03, 0.24), BRANCO, 0.012,
@@ -2408,7 +2931,7 @@ def build_casa():
         tube("CorrimaoSacada", (-0.32, -0.96, 1.48), (0.32, -0.96, 1.48),
              0.018, ESCURA)
     for wx in (-0.52, 0.52):
-        box("Floreira", (wx, -0.76, 0.50), (0.22, 0.07, 0.06), DETALHE, 0.015)
+        box("Floreira", (wx, -0.76, 0.50), (0.22, 0.07, 0.06), telhado_m, 0.015)
         for fx in (-0.13, 0.0, 0.13):
             sphere("FlorJanela", (wx + fx, -0.78, 0.58), (0.055, 0.05, 0.05),
                    VERDE_CLARO if fx else VERMELHO)
@@ -2423,7 +2946,7 @@ def build_casa():
     # stepping-stone path + railed fence + clustered bushes
     for i in range(4):
         cyl("PedraCaminho", ((0.05 if i % 2 else -0.05), -1.08 - i * 0.30, 0.018),
-            0.20, 0.026, BASEC)
+            0.20, 0.026, fund_m)
     for sx in (-0.95, -0.70, 0.70, 0.95):
         box("Cerca", (sx, -1.05, 0.22), (0.035, 0.02, 0.24), BRANCO, 0.008)
         sphere("CercaTopo", (sx, -1.05, 0.47), (0.045, 0.035, 0.045), BRANCO)
@@ -2440,23 +2963,33 @@ def build_casa():
 
 
 def build_arvore():
-    # tapered trunk with flare + branches reaching into the canopy
-    cyl("Tronco", (0, 0, 0.62), 0.20, 1.25, BASEC, r2=0.11)
-    cone("BaseTronco", (0, 0, 0.14), 0.30, 0.30, BASEC)
+    # tapered trunk + branches; trunk/canopy/fruit colors sampled
+    # per piece (grey region was painting the trunk, rodada 11) and
+    # canopy-vs-trunk balance from the photo aspect
+    tronco_m = pmat("TroncoCor", "tronco", "wood", BASEC, 0.85)
+    copa_m = pmat("CopaCor", "copa", "leaf", PRINCIPAL, 0.8)
+    fruta_m = pmat("FrutaCor", "fruta", "plastic", DETALHE, 0.45)
+    _copa_f = clamp(0.80 / max(MED.get("aspect", 0.80), 0.35), 0.85, 1.25)
+    cyl("Tronco", (0, 0, 0.62), 0.19, 1.25, tronco_m, r2=0.105)
+    cone("BaseTronco", (0, 0, 0.14), 0.29, 0.30, tronco_m)
     for i in range(5):  # roots hugging the ground
         a = i * math.radians(72) + 0.4
         tube("Raiz", (math.cos(a) * 0.10, math.sin(a) * 0.10, 0.20),
-             (math.cos(a) * 0.46, math.sin(a) * 0.46, 0.03), 0.055, BASEC, r2=0.025)
+             (math.cos(a) * 0.46, math.sin(a) * 0.46, 0.03), 0.055, tronco_m, r2=0.025)
     branches = [((0.55, 0.15, 1.80), 0.06), ((-0.55, -0.10, 1.90), 0.055),
                 ((0.15, -0.50, 2.0), 0.05), ((-0.20, 0.45, 2.10), 0.045),
                 ((0.0, 0.0, 2.30), 0.05), ((0.42, -0.35, 1.70), 0.04),
                 ((-0.45, 0.32, 1.68), 0.04)]
     for (p2, r) in branches:
-        tube("Galho", (0, 0, 1.18), p2, r + 0.02, BASEC, r2=r * 0.6)
+        tube("Galho", (0, 0, 1.18), p2, r + 0.02, tronco_m, r2=r * 0.6)
     # canopy: many overlapping clusters, varied size/tone, less lollipop
     import random
     rng = random.Random(7)
-    greens = [TOPO, PRINCIPAL, SECUNDARIA, VERDE, VERDE_CLARO]
+    _copa_rgb = tuple(PEC.get("copa") or col("principal", (0.05, 0.3, 0.07)))
+    greens = [copa_m,
+              mat("CopaEscura", tuple(c * 0.62 for c in _copa_rgb), 0.8, 0.0, "leaf", 2.0),
+              mat("CopaClara", tuple(min(1.0, c * 1.35 + 0.02) for c in _copa_rgb), 0.8, 0.0, "leaf", 2.0),
+              copa_m, TOPO]
     canopy = [(0, 0, 2.18, 0.72), (0.58, 0.16, 1.90, 0.48),
               (-0.58, -0.10, 1.98, 0.50), (0.16, -0.52, 2.02, 0.46),
               (-0.24, 0.48, 2.28, 0.44), (0.34, 0.42, 2.46, 0.40),
@@ -2464,7 +2997,7 @@ def build_arvore():
               (0.72, -0.28, 2.18, 0.34), (-0.74, 0.24, 2.22, 0.34),
               (0.10, 0.62, 2.05, 0.33), (-0.08, -0.66, 2.28, 0.33)]
     for i, (x, y, z, sc) in enumerate(canopy):
-        sphere("Copa", (x, y, z), (sc, sc * 0.92, sc * 0.86), greens[i % len(greens)])
+        sphere("Copa", (x * _copa_f, y * _copa_f, z), (sc * _copa_f, sc * 0.92 * _copa_f, sc * 0.86), greens[i % len(greens)])
     for i in range(26):  # small leaf tufts breaking the smooth outline
         a = rng.uniform(0, 6.28); b = rng.uniform(-0.9, 1.2)
         r = rng.uniform(0.62, 0.92)
@@ -2478,14 +3011,14 @@ def build_arvore():
         r = rng.uniform(0.70, 0.88)
         fx, fy = math.cos(a) * r, math.sin(a) * r * 0.9 - 0.10
         fz = 2.18 + math.sin(b) * 0.58
-        sphere("Fruta", (fx, fy, fz), (0.06, 0.06, 0.06), DETALHE)
-        cyl("CabinhoFruta", (fx, fy, fz + 0.07), 0.012, 0.05, MARROM)
+        sphere("Fruta", (fx, fy, fz), (0.06, 0.06, 0.06), fruta_m)
+        cyl("CabinhoFruta", (fx, fy, fz + 0.07), 0.012, 0.05, tronco_m)
     # grass mound with tufts + flowers + stones
-    cyl("Grama", (0, 0, 0.03), 0.85, 0.06, VERDE)
+    cyl("Grama", (0, 0, 0.03), 0.85, 0.06, greens[1])
     for i in range(14):
         a = rng.uniform(0, 6.28); r = rng.uniform(0.35, 0.78)
         cone("TufoGrama", (math.cos(a) * r, math.sin(a) * r, 0.11),
-             0.05, 0.14, VERDE_CLARO if i % 2 else VERDE)
+             0.05, 0.14, greens[2] if i % 2 else greens[1])
     for i in range(8):
         a = i * math.radians(45) + 0.3
         sphere("Florzinha", (math.cos(a) * 0.68, math.sin(a) * 0.68, 0.10),
@@ -2494,14 +3027,75 @@ def build_arvore():
     sphere("Pedra2", (-0.62, 0.30, 0.06), (0.11, 0.09, 0.07), DETALHE)
 
 def build_guitarra():
-    # acoustic guitar standing, front faces -Y, body=base, neck=top
+    # acoustic guitar standing, front faces -Y; body/neck/fretboard
+    # colors sampled per piece (rodada 11)
+    corpo_m = pmat("CorpoGuitarraCor", "corpo", "wood", BASEC, 0.55)
+    if SUB == "eletrica":
+        # rodada 14: solid offset body with cutaway horn, pickups,
+        # tremolo bridge, knobs -- no soundhole/rosette (that is
+        # the violao below). Colors sampled per piece.
+        braco_e = pmat("BracoEletricaCor", "braco", "wood", TOPO, 0.6)
+        escala_e = pmat("EscalaEletricaCor", "escala", "wood", ESCURA, 0.6)
+        corpo_e = pmat("CorpoEletricaCor", "corpo", "paint", corpo_m, 0.3, 0.05)
+        profile("CorpoEletrica", [
+            (-0.30, 0.06), (0.28, 0.04), (0.50, 0.22), (0.52, 0.52),
+            (0.40, 0.82), (0.30, 1.06), (0.10, 1.02), (0.02, 0.80),
+            (-0.16, 0.92), (-0.34, 1.18), (-0.30, 1.34), (-0.12, 1.30),
+            (-0.10, 1.02), (-0.38, 0.86), (-0.52, 0.55), (-0.48, 0.24)],
+            0.085, corpo_e, bevel=0.03, taper=0.9)
+        esc = facet_profile("EscudoEletrica", [
+            (-0.28, 0.30), (0.30, 0.28), (0.42, 0.55), (0.30, 0.95),
+            (0.02, 0.92), (-0.20, 0.70), (-0.36, 0.50)],
+            0.012, BRANCO, bevel=0.008, taper=0.96)
+        esc.location.y = -0.092
+        for i, zz in enumerate((0.92, 0.74, 0.56)):  # 3 single-coil pickups
+            box("CaptadorEletrica", (0, -0.115, zz), (0.17, 0.02, 0.045),
+                BRANCO if i % 2 == 0 else ESCURA, 0.008,
+                rot=(0, math.radians(-6 if i == 2 else 0), 0))
+            for k in range(6):
+                sphere("PoloCaptador", (-0.125 + k * 0.05, -0.128, zz),
+                       (0.011, 0.008, 0.011), CROMO)
+        box("PonteEletrica", (0, -0.115, 0.38), (0.19, 0.025, 0.07), CROMO, 0.01)
+        tube("AlavancaEletrica", (0.16, -0.13, 0.38), (0.34, -0.20, 0.52),
+             0.014, CROMO)
+        sphere("PontaAlavanca", (0.35, -0.205, 0.54), (0.025, 0.025, 0.025), BRANCO)
+        for i, (kx, kz) in enumerate(((0.34, 0.30), (0.42, 0.44), (0.30, 0.16))):
+            cyl("BotaoEletrica", (kx, -0.11, kz), 0.045, 0.04, BRANCO,
+                (math.radians(90), 0, 0))
+        box("ChaveEletrica", (0.36, -0.11, 0.62), (0.09, 0.015, 0.02), ESCURA,
+            0.006, rot=(0, 0, math.radians(-24)))
+        # neck + fretboard + 6-in-line headstock
+        box("BracoEletrica", (0, -0.01, 1.86), (0.075, 0.055, 0.62), braco_e, 0.018)
+        box("EscalaEletrica", (0, -0.075, 1.84), (0.068, 0.02, 0.66), escala_e, 0.008)
+        for i in range(10):
+            box("TrasteEletrica", (0, -0.098, 1.30 + i * 0.115),
+                (0.068, 0.007, 0.010), CROMO, 0.003)
+        for i in range(4):
+            sphere("MarcadorEletrica", (0, -0.10, 1.48 + i * 0.24),
+                   (0.015, 0.007, 0.015), BRANCO)
+        box("MaoEletrica", (0.05, -0.01, 2.62), (0.13, 0.045, 0.20), corpo_e,
+            0.018, rot=(0, math.radians(-8), 0))
+        for i in range(6):
+            cyl("TarraxaEletrica", (-0.06 + i * 0.008, 0.02, 2.48 + i * 0.055),
+                0.018, 0.06, CROMO, (0, 0, math.radians(90)))
+            sphere("BotaoTarraxaEletrica", (-0.11 + i * 0.008, 0.02, 2.48 + i * 0.055),
+                   (0.028, 0.02, 0.036), BRANCO)
+        for i in range(6):
+            x = -0.05 + i * 0.02
+            tube("CordaEletrica", (x * 1.7, -0.145, 0.38), (x, -0.105, 2.44),
+                 0.0038, CROMO)
+        cyl("JackEletrica", (0.44, -0.06, 0.18), 0.035, 0.03, CROMO,
+            (math.radians(90), 0, 0))
+        return
+    braco_m = pmat("BracoGuitarraCor", "braco", "wood", TOPO, 0.6)
+    escala_m = pmat("EscalaCor", "escala", "wood", ESCURA, 0.6)
     # figure-8 body: wide lower bout, pinched waist, smaller upper bout
-    sphere("CorpoBaixo", (0, 0, 0.50), (0.52, 0.17, 0.50), BASEC)
-    sphere("CorpoAlto", (0, 0, 1.14), (0.39, 0.16, 0.38), BASEC)
-    sphere("Cintura", (0, 0, 0.84), (0.40, 0.165, 0.30), BASEC)
-    sphere("TampoBaixo", (0, -0.09, 0.50), (0.48, 0.10, 0.46), MEIO)
-    sphere("TampoAlto", (0, -0.09, 1.14), (0.35, 0.095, 0.34), MEIO)
-    sphere("TampoCintura", (0, -0.09, 0.84), (0.36, 0.10, 0.27), MEIO)
+    sphere("CorpoBaixo", (0, 0, 0.50), (0.52, 0.17, 0.50), corpo_m)
+    sphere("CorpoAlto", (0, 0, 1.14), (0.39, 0.16, 0.38), corpo_m)
+    sphere("Cintura", (0, 0, 0.84), (0.40, 0.165, 0.30), corpo_m)
+    sphere("TampoBaixo", (0, -0.09, 0.50), (0.48, 0.10, 0.46), corpo_m)
+    sphere("TampoAlto", (0, -0.09, 1.14), (0.35, 0.095, 0.34), corpo_m)
+    sphere("TampoCintura", (0, -0.09, 0.84), (0.36, 0.10, 0.27), corpo_m)
     cyl("BocaViolao", (0, -0.185, 1.10), 0.155, 0.05, ESCURA, (math.radians(90), 0, 0))
     torus("Roseta", (0, -0.20, 1.10), 0.185, 0.026, DETALHE, (math.radians(90), 0, 0))
     torus("RosetaInterna", (0, -0.20, 1.10), 0.155, 0.012, EXTRA, (math.radians(90), 0, 0))
@@ -2511,16 +3105,16 @@ def build_guitarra():
     for i in range(6):
         sphere("PinoCorda", (-0.10 + i * 0.04, -0.225, 0.50), (0.014, 0.014, 0.014), BRANCO)
     # neck heel joining body + neck + fretboard + frets + headstock
-    sphere("SaltoBraco", (0, 0.02, 1.42), (0.10, 0.10, 0.14), TOPO)
-    box("BracoViolao", (0, -0.02, 1.92), (0.082, 0.065, 0.56), TOPO, 0.02)
-    box("Escala", (0, -0.095, 1.90), (0.072, 0.022, 0.60), ESCURA, 0.01)
-    box("EscalaCorpo", (0, -0.16, 1.36), (0.072, 0.02, 0.10), ESCURA, 0.008)
+    sphere("SaltoBraco", (0, 0.02, 1.42), (0.10, 0.10, 0.14), braco_m)
+    box("BracoViolao", (0, -0.02, 1.92), (0.082, 0.065, 0.56), braco_m, 0.02)
+    box("Escala", (0, -0.095, 1.90), (0.072, 0.022, 0.60), escala_m, 0.01)
+    box("EscalaCorpo", (0, -0.16, 1.36), (0.072, 0.02, 0.10), escala_m, 0.008)
     for i in range(9):
         box("Traste", (0, -0.118, 1.44 + i * 0.11), (0.072, 0.008, 0.011), CROMO, 0.003)
     for i in range(4):
         sphere("Marcador", (0, -0.12, 1.58 + i * 0.22), (0.017, 0.008, 0.017), BRANCO)
     box("Pestana", (0, -0.10, 2.46), (0.075, 0.02, 0.016), BRANCO, 0.004)
-    box("MaoViolao", (0, 0.0, 2.66), (0.105, 0.055, 0.19), TOPO, 0.02,
+    box("MaoViolao", (0, 0.0, 2.66), (0.105, 0.055, 0.19), braco_m, 0.02,
         rot=(math.radians(-10), 0, 0))
     box("MaoFrente", (0, -0.055, 2.66), (0.09, 0.015, 0.17), SECUNDARIA, 0.008,
         rot=(math.radians(-10), 0, 0))
@@ -2555,23 +3149,38 @@ def _wheel_v(x, y, z, r, width=0.09):
 
 
 def build_caminhao():
-    body = pmat("CarroceriaCor", "carroceria", "paint", PRINCIPAL, 0.3, 0.3)
+    body = pmat("CarroceriaCor", "carroceria", "paint", PRINCIPAL, 0.3, 0.05)
     glass = pmat("VidroCor", "vidro", "glass", VIDRO, 0.08, 0.6)
     head_m = pmat("FarolCor", "farol", "glass", BRANCO, 0.2)
+    faixa_m = pmat("FaixaCaminhaoCor", "faixa", "paint", EXTRA, 0.35, 0.05)
+    bau_m = pmat("BauCor", "bau", "paint",
+                 mat("BauRegiao", col("regiao_esquerda",
+                     col("principal", (0.8, 0.8, 0.8))), 0.4, 0.05, "paint", 2.0),
+                 0.4, 0.05)
+    cabine_m = pmat("CabineCaminhaoCor", "cabine", "paint", body, 0.3, 0.05)
     L = 2.7
     wr = clamp(MED.get("roda_dir", {}).get("diam_w", 0.17) * L / 2, 0.19, 0.30)
     wx_f = clamp((MED.get("roda_dir", {}).get("cx", 0.82) - 0.5) * L, 0.75, 1.12)
     wx_r = clamp((MED.get("roda_esq", {}).get("cx", 0.18) - 0.5) * L, -1.12, -0.70)
     if SUB == "onibus":
         # one tall rounded box, window row, windshield, door, stripe
-        soft_box("OnibusCorpo", (0, 0, 0.86), (L / 2, 0.47, 0.58), body, power=0.62)
-        soft_box("OnibusTeto", (0, 0, 1.42), (L / 2 - 0.08, 0.42, 0.07), body, power=0.6)
-        box("OnibusSaia", (0, 0, 0.30), (L / 2 - 0.04, 0.475, 0.10), SECUNDARIA, 0.03)
+        # rodada 14: fuller body (less van-round) and paint lightened
+        # -- the flank away from the key light rendered a stop dark
+        # rodada 15 measured: 1.45 over-lit the lit face
+        # (74,148,239 vs entrada 30,110,190) while the shaded
+        # flank stayed dark -- 1.22 lands both closer
+        body = shade_mat("OnibusCor", "carroceria", 1.22, "paint",
+                         col("principal", (0.05, 0.2, 0.6)), 0.32, 0.05)
+        soft_box("OnibusCorpo", (0, 0, 0.86), (L / 2, 0.47, 0.58), body, power=0.74)
+        soft_box("OnibusTeto", (0, 0, 1.42), (L / 2 - 0.08, 0.42, 0.06), body, power=0.7)
+        box("OnibusSaia", (0, 0, 0.30), (L / 2 - 0.04, 0.475, 0.10),
+            shade_mat("OnibusSaiaCor", "carroceria", 0.62, "paint",
+                      col("principal", (0.05, 0.2, 0.6)), 0.5), 0.03)
         for sy in (0.478, -0.478):
             for i in range(6):
-                box("JanelaOnibus", (-1.02 + i * 0.40, sy, 1.08),
-                    (0.155, 0.012, 0.20), glass, 0.02)
-            box("FaixaOnibus", (0, sy, 0.66), (L / 2 - 0.10, 0.012, 0.07), EXTRA, 0.01)
+                box("JanelaOnibus", (-1.02 + i * 0.40, sy, 1.10),
+                    (0.16, 0.012, 0.22), glass, 0.02)
+            box("FaixaOnibus", (0, sy, 0.66), (L / 2 - 0.10, 0.012, 0.06), faixa_m, 0.01)
             box("PortaOnibus", (1.02, sy, 0.72), (0.17, 0.014, 0.42), glass, 0.015)
         box("ParaBrisaOnibus", (L / 2 - 0.015, 0, 1.10), (0.03, 0.40, 0.30), glass, 0.02)
         box("GradeOnibus", (L / 2 - 0.01, 0, 0.52), (0.035, 0.30, 0.16), ESCURA, 0.02)
@@ -2589,20 +3198,24 @@ def build_caminhao():
                           0.06, 0.03, -10, 190, body)
                 _wheel_v(sx, sy, wr, wr)
     else:  # bau: cargo box + separate lower cab
-        box("BauCarga", (-0.42, 0, 0.98), (0.92, 0.48, 0.60), mat("BauCor", col("regiao_esquerda", col("principal", (0.8,0.8,0.8))), 0.4, 0.1, "paint", 2.0), 0.035)
-        box("BauTeto", (-0.42, 0, 1.60), (0.94, 0.50, 0.035), SECUNDARIA, 0.015)
+        box("BauCarga", (-0.42, 0, 0.98), (0.92, 0.48, 0.60), bau_m, 0.035)
+        # rodada 14: ribs/roof/rear door in shades of the cargo box
+        # itself -- SECUNDARIA sampled as the cab colour painted
+        # red stripes + red roof on a plain white box
+        bau_shade = shade_mat("BauSombraCor", "bau", 0.80, "paint",
+                              col("principal", (0.8, 0.8, 0.8)), 0.45, 0.05)
+        box("BauTeto", (-0.42, 0, 1.60), (0.94, 0.50, 0.035), bau_shade, 0.015)
         for sy in (0.487, -0.487):
             for i in range(7):  # cargo panel ribs
                 box("NervoBau", (-1.22 + i * 0.27, sy, 0.98),
-                    (0.018, 0.010, 0.54), SECUNDARIA, 0.006)
-            box("FaixaBau", (-0.42, sy, 0.62), (0.88, 0.012, 0.08), EXTRA, 0.01)
-        box("PortaBau", (-1.36, 0, 0.98), (0.03, 0.44, 0.56), SECUNDARIA, 0.02)
+                    (0.018, 0.010, 0.54), bau_shade, 0.006)
+        box("PortaBau", (-1.36, 0, 0.98), (0.03, 0.44, 0.56), bau_shade, 0.02)
         box("PortaBauLinha", (-1.385, 0, 0.98), (0.012, 0.012, 0.52), ESCURA, 0.004)
         # cab: profile with sloped windshield + hood step
         profile("CabineCaminhao", [
             (0.52, 0.30), (0.52, 1.28), (0.72, 1.36), (1.02, 1.34),
             (1.22, 0.92), (1.34, 0.88), (1.36, 0.34), (1.10, 0.26),
-            (0.72, 0.26)], 0.44, EXTRA if PEC.get("carroceria") else body,
+            (0.72, 0.26)], 0.44, cabine_m,
             bevel=0.04, taper=0.88)
         for sy in (0.45, -0.45):
             box("JanelaCabine", (0.86, sy, 1.12), (0.24, 0.012, 0.17), glass, 0.02)
@@ -2640,26 +3253,40 @@ def build_caminhao():
 
 
 def build_trem():
-    body = mat("VagaoCor", col("principal",(0.8,0.8,0.8)), 0.3, 0.3, "paint", 2.0)
+    body = pmat("VagaoCor", "carroceria", "paint",
+                mat("VagaoPrincipal", col("principal", (0.8, 0.8, 0.8)),
+                    0.3, 0.05, "paint", 2.0), 0.3, 0.05)
+    # white wagon + red stripe: carroceria sampled the stripe, so
+    # body follows principal when it is bright and faixa the stripe
+    _pr = col("principal", (0.8, 0.8, 0.8))
+    if sum(_pr) > 1.5:
+        body = mat("VagaoCorClara", _pr, 0.3, 0.05, "paint", 2.0)
     glass = pmat("VidroCor", "vidro", "glass", VIDRO, 0.08, 0.6)
     head_m = pmat("FarolCor", "farol", "glass", BRANCO, 0.2)
+    faixa_m = pmat("FaixaTremCor", "faixa", "paint", SECUNDARIA, 0.32, 0.05)
+    _nwin = int(clamp(round(DET.get("janelas_fileira", 14) / 2), 5, 9))
     L = 3.0
     soft_box("Vagao", (0, 0, 0.88), (L / 2, 0.46, 0.52), body, power=0.66)
     soft_box("TetoTrem", (0, 0, 1.40), (L / 2 - 0.10, 0.40, 0.07), mat("TetoTremCor", (0.45,0.47,0.5), 0.5, 0.2, "metal", 1.0), power=0.6)
     box("SaiaTrem", (0, 0, 0.40), (L / 2 - 0.05, 0.47, 0.10), ESCURA, 0.03)
     for sy in (0.468, -0.468):
-        for i in range(7):
-            box("JanelaTrem", (-1.20 + i * 0.40, sy, 1.05),
+        for i in range(_nwin):
+            box("JanelaTrem", (-1.20 + i * (2.40 / max(1, _nwin - 1)), sy, 1.05),
                 (0.145, 0.012, 0.19), glass, 0.025)
-        box("FaixaTrem", (0, sy, 0.68), (L / 2 - 0.08, 0.012, 0.09), EXTRA, 0.01)
+        box("FaixaTrem", (0, sy, 0.68), (L / 2 - 0.08, 0.012, 0.09), faixa_m, 0.01)
+        box("FaixaTremTopo", (0, sy, 1.32), (L / 2 - 0.08, 0.012, 0.055), faixa_m, 0.01)
         for dx in (-0.62, 0.62):  # sliding doors with windows
-            box("PortaTrem", (dx, sy, 0.82), (0.19, 0.014, 0.44), SECUNDARIA, 0.015)
+            # door leaf = wagon shade (SECUNDARIA was the stripe
+            # colour: white doors on red / red doors on white)
+            box("PortaTrem", (dx, sy, 0.82), (0.19, 0.014, 0.44),
+                shade_mat("PortaTremCor", "carroceria", 0.88, "paint",
+                          col("principal", (0.8, 0.8, 0.8)), 0.35, 0.05), 0.015)
             box("PortaTremJanela", (dx, sy * 1.005, 1.02),
                 (0.13, 0.010, 0.16), glass, 0.02)
             box("PortaTremLinha", (dx, sy * 1.01, 0.82),
                 (0.010, 0.008, 0.42), ESCURA, 0.004)
     box("ParaBrisaTrem", (L / 2 - 0.02, 0, 1.08), (0.035, 0.36, 0.26), glass, 0.02)
-    box("FrenteTrem", (L / 2 - 0.01, 0, 0.62), (0.04, 0.42, 0.30), EXTRA, 0.02)
+    box("FrenteTrem", (L / 2 - 0.01, 0, 0.62), (0.04, 0.42, 0.30), faixa_m, 0.02)
     for sy in (0.28, -0.28):
         cyl("FarolTrem", (L / 2 + 0.02, sy, 0.72), 0.065, 0.04, head_m,
             (0, math.radians(90), 0))
@@ -2673,7 +3300,8 @@ def build_trem():
     tube("PantografoTopo", (0, -0.34, 1.74), (0, 0.34, 1.74), 0.02, ESCURA)
     for i in range(3):
         box("ArCondicionadoTrem", (-0.9 + i * 0.9, 0, 1.49),
-            (0.26, 0.22, 0.035), SECUNDARIA, 0.02)
+            (0.26, 0.22, 0.035),
+            mat("ArCondTremCor", (0.42, 0.44, 0.47), 0.55, 0.2, "metal", 1.0), 0.02)
     # bogies: frame + 2 axles each, steel wheels
     for bx in (0.95, -0.95):
         box("TruqueTrem", (bx, 0, 0.30), (0.42, 0.40, 0.09), ESCURA, 0.02)
@@ -2688,7 +3316,7 @@ def build_trem():
 
 
 def build_helicoptero():
-    cabin_m = pmat("CabineCor", "cabine", "paint", PRINCIPAL, 0.28, 0.35)
+    cabin_m = pmat("CabineCor", "cabine", "paint", PRINCIPAL, 0.28, 0.05)
     glass = pmat("VidroCor", "vidro", "glass", VIDRO, 0.08, 0.6)
     # cabin: egg profile, glass nose, engine deck
     profile("CabineHelicoptero", [
@@ -2710,13 +3338,13 @@ def build_helicoptero():
         box("JanelaHelicoptero", (-0.05, sy * 2.04, 1.16),
             (0.22, 0.010, 0.17), glass, 0.02)
         box("FaixaHelicoptero", (0.02, sy * 2.03, 0.66),
-            (0.52, 0.012, 0.07), EXTRA, 0.01)
+            (0.52, 0.012, 0.07), SECUNDARIA, 0.01)
     # tail boom + fin + tail rotor + stabilizer
     tube("CaudaHelicoptero", (-0.50, 0, 1.02), (-1.72, 0, 1.18), 0.13,
          cabin_m, r2=0.055)
     profile("LemeHelicoptero", [
         (-1.86, 0.82), (-1.80, 1.52), (-1.62, 1.56), (-1.58, 1.16),
-        (-1.64, 0.84)], 0.035, EXTRA, bevel=0.02, taper=0.9)
+        (-1.64, 0.84)], 0.035, SECUNDARIA, bevel=0.02, taper=0.9)
     flat_panel("EstabilizadorHelicoptero",
                [(-1.55, -0.42), (-1.28, -0.40), (-1.30, 0.40), (-1.55, 0.42)],
                1.06, 0.035, cabin_m, bevel=0.012)
@@ -2734,7 +3362,7 @@ def build_helicoptero():
         box("PaRotor", (-0.05 + dx * 0.95, dy * 0.95, 1.82),
             (0.95, 0.065, 0.014), ESCURA, 0.008, rot=(0, 0, a))
         box("PontaPaRotor", (-0.05 + dx * 1.82, dy * 1.82, 1.82),
-            (0.10, 0.068, 0.016), EXTRA, 0.008, rot=(0, 0, a))
+            (0.10, 0.068, 0.016), cabin_m, 0.008, rot=(0, 0, a))
     # skids with struts
     for sy in (0.42, -0.42):
         tube("PatimHelicoptero", (-0.72, sy, 0.10), (0.72, sy, 0.10),
@@ -2749,8 +3377,8 @@ def build_helicoptero():
 
 
 def build_foguete():
-    body_m = pmat("CorpoCor", "corpo", "paint", BRANCO, 0.3, 0.25)
-    fin_m = pmat("AletaCor", "aleta", "paint", EXTRA, 0.35, 0.2)
+    body_m = pmat("CorpoCor", "corpo", "paint", BRANCO, 0.3, 0.05)
+    fin_m = pmat("AletaCor", "aleta", "paint", EXTRA, 0.35, 0.05)
     win_m = pmat("JanelaCor", "janela", "glass", VIDRO, 0.1, 0.5)
     # lathed body: rounded base, straight tube, ogive nose
     lathe("CorpoFoguete", (0, 0, 0), [
@@ -2803,13 +3431,24 @@ def build_foguete():
 
 
 def build_sofa():
-    fabric = pmat("TecidoCor", "tecido", "fabric", PRINCIPAL, 0.9)
-    cushion = pmat("AlmofadaCor", "almofada", "fabric", fabric, 0.9)
-    # base + back frame
-    soft_box("BaseSofa", (0, 0, 0.42), (1.05, 0.46, 0.24), fabric, power=0.62)
-    soft_box("EncostoSofa", (0, 0.36, 0.92), (1.05, 0.20, 0.52), fabric, power=0.62)
-    for i in range(3):
-        x = -0.66 + i * 0.66
+    # rodada 14: sampled colour was right but matte fabric under
+    # studio light rendered ~1 stop lighter (medium blue -> light
+    # cyan); darken the fabric materials to land on the photo tone
+    # rodada 15 measured: lit face (94,144,173) vs entrada
+    # (85,148,185) -- close but greyer/less saturated, not lighter;
+    # a touch more factor + less rough sheen wash
+    fabric = shade_mat("TecidoCor", "tecido", 0.50, "fabric",
+                       col("principal", (0.1, 0.3, 0.5)), 0.85)
+    cushion = shade_mat("AlmofadaCor", "almofada", 0.58, "fabric",
+                        col("principal", (0.1, 0.3, 0.5)), 0.85)
+    # seats from the photo aspect: 2-seat / 3-seat / long (rodada 11)
+    _asp = MED.get("aspect", 1.55)
+    _seats = 2 if _asp < 1.28 else (4 if _asp > 2.05 else 3)
+    _hw = 0.72 + _seats * 0.11
+    soft_box("BaseSofa", (0, 0, 0.42), (_hw, 0.46, 0.24), fabric, power=0.62)
+    soft_box("EncostoSofa", (0, 0.36, 0.92), (_hw, 0.20, 0.52), fabric, power=0.62)
+    for i in range(_seats):
+        x = (i - (_seats - 1) / 2) * 0.66
         soft_box("AlmofadaEncosto", (x, 0.24, 0.96), (0.31, 0.15, 0.40),
                  cushion, rot=(math.radians(-8), 0, 0), power=0.58)
         soft_box("AlmofadaAssento", (x, -0.12, 0.64), (0.31, 0.36, 0.14),
@@ -2818,18 +3457,18 @@ def build_sofa():
             sphere("BotaoSofa", (x + bx, 0.085, 1.02),
                    (0.025, 0.015, 0.025), SECUNDARIA)
     # rolled arms
-    for sx in (1.02, -1.02):
+    for sx in (_hw - 0.03, -(_hw - 0.03)):
         soft_box("BracoSofa", (sx, 0.02, 0.70), (0.16, 0.47, 0.36), fabric, power=0.6)
         cyl("RoloBracoSofa", (sx, 0.02, 1.04), 0.155, 0.90, fabric,
             (math.radians(90), 0, 0))
         sphere("FrenteBracoSofa", (sx, -0.46, 1.02), (0.17, 0.10, 0.22), fabric)
     # throw pillows in accent colors
     soft_box("AlmofadaDecorativa", (-0.70, 0.16, 0.86), (0.22, 0.10, 0.22),
-             EXTRA, rot=(math.radians(-16), 0, math.radians(10)), power=0.55)
+             cushion, rot=(math.radians(-16), 0, math.radians(10)), power=0.55)
     soft_box("AlmofadaDecorativa2", (0.70, 0.16, 0.86), (0.22, 0.10, 0.22),
-             DETALHE, rot=(math.radians(-16), 0, math.radians(-10)), power=0.55)
+             fabric, rot=(math.radians(-16), 0, math.radians(-10)), power=0.55)
     # wooden legs, slightly splayed
-    for sx in (0.92, -0.92):
+    for sx in (_hw - 0.13, -(_hw - 0.13)):
         for sy in (0.36, -0.36):
             tube("PeSofa", (sx, sy, 0.24), (sx * 1.04, sy * 1.08, 0.02),
                  0.045, MARROM, r2=0.032)
@@ -2846,47 +3485,57 @@ def build_tenis():
     sole_m = pmat("SolaCor", "sola", "rubber", BRANCO, 0.8)
     accent = pmat("DetalheTenisCor", "detalhe_tenis", "fabric", EXTRA, 0.8)
     # sole: side profile with toe spring + heel, extruded across
+    # rodada 14: the shoe built flat and wide (aspect scaling
+    # widened it further); narrower last, taller collar below
     profile("SolaTenis", [
         (-1.08, 0.10), (-1.10, 0.24), (-0.60, 0.27), (0.55, 0.25),
         (1.02, 0.30), (1.14, 0.20), (1.05, 0.08), (0.40, 0.03),
-        (-0.70, 0.03)], 0.34, sole_m, bevel=0.035, taper=0.88)
+        (-0.70, 0.03)], 0.29, sole_m, bevel=0.035, taper=0.88)
     profile("FaixaSolaTenis", [
         (-1.09, 0.13), (-0.60, 0.155), (0.55, 0.14), (1.08, 0.17),
-        (1.10, 0.10), (0.40, 0.055), (-0.70, 0.055)], 0.355, accent,
+        (1.10, 0.10), (0.40, 0.055), (-0.70, 0.055)], 0.305, accent,
         bevel=0.02, taper=0.9)
-    # upper: high heel collar sloping to low toe
+    # upper: collar height from the silhouette top width -- a
+    # high-top has a wide top rows profile, a runner does not
+    _prof = MED.get("perfil_largura") or []
+    _cano = clamp((max(_prof[:3]) if len(_prof) == 10 else 0.4) / 0.45,
+                  0.62, 1.05)
+    _collar_z = 0.30 + 0.72 * _cano
     profile("CabedalTenis", [
-        (-1.02, 0.24), (-1.04, 0.78), (-0.88, 0.92), (-0.52, 0.90),
-        (-0.28, 0.72), (0.30, 0.52), (0.82, 0.40), (1.06, 0.30),
-        (1.02, 0.24), (0.30, 0.22), (-0.60, 0.22)], 0.31, upper_m,
+        (-1.02, 0.24), (-1.04, _collar_z - 0.14), (-0.88, _collar_z),
+        (-0.52, _collar_z - 0.02), (-0.28, 0.30 + 0.50 * _cano),
+        (0.30, 0.56), (0.82, 0.44), (1.06, 0.32),
+        (1.02, 0.24), (0.30, 0.22), (-0.60, 0.22)], 0.265, upper_m,
         bevel=0.045, taper=0.84)
     # toe cap + heel counter in accent/secondary
     profile("BiqueiraTenis", [
-        (0.55, 0.24), (0.82, 0.40), (1.06, 0.30), (1.02, 0.24),
-        (0.70, 0.22)], 0.325, SECUNDARIA, bevel=0.03, taper=0.86)
+        (0.55, 0.24), (0.82, 0.44), (1.06, 0.32), (1.02, 0.24),
+        (0.70, 0.22)], 0.28, sole_m, bevel=0.03, taper=0.86)
+    # heel counter in the upper colour with an accent tab -- the
+    # whole heel in accent yellow swallowed the shoe (rodada 14)
     profile("CalcanharTenis", [
-        (-1.04, 0.24), (-1.04, 0.78), (-0.88, 0.92), (-0.72, 0.86),
-        (-0.70, 0.24)], 0.325, accent, bevel=0.03, taper=0.86)
+        (-1.04, 0.24), (-1.04, _collar_z - 0.14), (-0.88, _collar_z), (-0.72, _collar_z - 0.06),
+        (-0.70, 0.24)], 0.28, upper_m, bevel=0.03, taper=0.86)
     # ankle opening + padded collar + tongue
-    sphere("AberturaTenis", (-0.62, 0, 0.90), (0.30, 0.22, 0.10), ESCURA)
-    torus("ColarTenis", (-0.62, 0, 0.92), 0.27, 0.055, upper_m)
-    soft_box("LinguaTenis", (-0.18, 0, 0.78), (0.20, 0.17, 0.10), SECUNDARIA,
+    sphere("AberturaTenis", (-0.62, 0, _collar_z - 0.02), (0.26, 0.18, 0.09), ESCURA)
+    torus("ColarTenis", (-0.62, 0, _collar_z), 0.23, 0.05, upper_m)
+    soft_box("LinguaTenis", (-0.18, 0, 0.82), (0.18, 0.15, 0.09), upper_m,
              rot=(0, math.radians(-24), 0), power=0.6)
-    box("EtiquetaLingua", (-0.26, 0, 0.88), (0.07, 0.10, 0.03), accent, 0.01,
+    box("EtiquetaLingua", (-0.26, 0, 0.92), (0.07, 0.09, 0.03), accent, 0.01,
         rot=(0, math.radians(-24), 0))
     # laces crossing over the tongue slope + eyelets
     for i in range(5):
         x = -0.34 + i * 0.21
-        z = 0.80 - i * 0.075
-        tube("Cadarco", (x, -0.20, z - 0.05), (x + 0.13, 0.20, z + 0.03),
-             0.026, BRANCO)
-        tube("Cadarco", (x, 0.20, z - 0.05), (x + 0.13, -0.20, z + 0.03),
-             0.026, BRANCO)
-        for sy in (0.24, -0.24):
+        z = 0.84 - i * 0.075
+        tube("Cadarco", (x, -0.17, z - 0.05), (x + 0.13, 0.17, z + 0.03),
+             0.022, BRANCO)
+        tube("Cadarco", (x, 0.17, z - 0.05), (x + 0.13, -0.17, z + 0.03),
+             0.022, BRANCO)
+        for sy in (0.21, -0.21):
             cyl("IlhosTenis", (x + 0.02, sy, z - 0.02), 0.028, 0.03, CROMO,
                 (math.radians(90), 0, 0))
     # side swoosh-like stripe + stitching
-    for sy in (0.325, -0.325):
+    for sy in (0.28, -0.28):
         stripe = profile("FaixaLateralTenis", [
             (-0.85, 0.34), (-0.10, 0.30), (0.55, 0.44), (0.72, 0.52),
             (0.30, 0.40), (-0.45, 0.44), (-0.88, 0.52)], 0.012, accent,
@@ -2896,18 +3545,19 @@ def build_tenis():
             box("CosturaTenis", (-0.75 + i * 0.30, sy * 1.01, 0.30),
                 (0.05, 0.006, 0.008), BRANCO, 0.003)
     # pull tab + sole tread blocks
-    tube("AlcaCalcanhar", (-1.04, 0, 0.86), (-1.14, 0, 1.04), 0.028, accent)
-    tube("AlcaCalcanhar2", (-1.14, 0, 1.04), (-0.96, 0, 0.94), 0.028, accent)
+    tube("AlcaCalcanhar", (-1.04, 0, _collar_z - 0.06), (-1.14, 0, _collar_z + 0.12), 0.028, accent)
+    tube("AlcaCalcanhar2", (-1.14, 0, _collar_z + 0.12), (-0.96, 0, _collar_z + 0.02), 0.028, accent)
     for i in range(9):
         box("SulcoSola", (-0.90 + i * 0.23, 0, 0.025),
-            (0.07, 0.30, 0.028), sole_m, 0.008)
+            (0.07, 0.25, 0.028), sole_m, 0.008)
 
 
 def build_peixe():
     corpo_m = pmat("CorpoCor", "corpo", "scales", PRINCIPAL, 0.45, 0.25)
     barriga_m = pmat("BarrigaCor", "barriga", "scales", SECUNDARIA, 0.5, 0.2)
-    fin_m = mat("NadadeiraCor", col("detalhe", (0.9, 0.4, 0.05)), 0.5,
-                0.0, "plastic", 2.0)
+    fin_m = pmat("NadadeiraCor", "bico", "plastic",
+                 mat("NadadeiraPadrao", col("detalhe", (0.9, 0.4, 0.05)),
+                     0.5, 0.0, "plastic", 2.0), 0.5)
     # tapered body: two overlapping ellipsoids + head
     sphere("CorpoPeixe", (-0.05, 0, 0.85), (0.78, 0.30, 0.42), corpo_m)
     sphere("CabecaPeixe", (0.62, 0, 0.85), (0.38, 0.28, 0.38), corpo_m)
@@ -2953,8 +3603,9 @@ def build_peixe():
 def build_cavalo():
     corpo_m = pmat("CorpoCor", "corpo", "fur", PRINCIPAL, 0.8)
     barriga_m = pmat("BarrigaCor", "barriga", "fur", SECUNDARIA, 0.8)
-    mane_m = mat("CrinaCor", col("escura", (0.05, 0.03, 0.02)), 0.85,
-                 0.0, "fur", 2.0)
+    mane_m = pmat("CrinaCor", "crina", "fur",
+                  mat("CrinaPadrao", col("escura", (0.05, 0.03, 0.02)),
+                      0.85, 0.0, "fur", 2.0), 0.85)
     sphere("CorpoCavalo", (-0.08, 0, 1.02), (0.68, 0.33, 0.36), corpo_m)
     sphere("PeitoCavalo", (0.48, 0, 1.04), (0.34, 0.30, 0.34), corpo_m)
     sphere("GarupaCavalo", (-0.58, 0, 1.06), (0.36, 0.32, 0.36), corpo_m)
@@ -3001,14 +3652,328 @@ def build_cavalo():
     for i in range(len(pts) - 1):
         tube("RaboCavalo", pts[i], pts[i + 1], 0.085 - i * 0.016,
              mane_m, r2=0.070 - i * 0.016)
-    # saddle blanket + saddle (accent colors from the image)
-    soft_box("MantaCavalo", (-0.02, 0, 1.34), (0.34, 0.37, 0.07), EXTRA,
-             power=0.6)
-    soft_box("SelaCavalo", (-0.02, 0, 1.44), (0.26, 0.24, 0.07), MARROM,
-             power=0.6)
-    torus("CilhaCavalo", (-0.02, 0, 1.02), 0.40, 0.028, MARROM,
-          (0, math.radians(90), 0))
+    # saddle only when the photo shows a contrasting back patch
+    # (rodada 10: a wild horse was getting a fixed saddle+blanket)
+    _sela_rgb = PEC.get("sela"); _corpo_rgb = PEC.get("corpo")
+    _has_sela = bool(_sela_rgb and _corpo_rgb and DET.get("sela_frac", 0) > 0.20
+                     and sum((a - b) ** 2 for a, b in zip(_sela_rgb, _corpo_rgb)) > 0.09)
+    if _has_sela:
+        soft_box("MantaCavalo", (-0.02, 0, 1.34), (0.34, 0.37, 0.07),
+                 pmat("MantaCor", "sela", "fabric", EXTRA, 0.85), power=0.6)
+        soft_box("SelaCavalo", (-0.02, 0, 1.44), (0.26, 0.24, 0.07), MARROM,
+                 power=0.6)
+        torus("CilhaCavalo", (-0.02, 0, 1.02), 0.40, 0.028, MARROM,
+              (0, math.radians(90), 0))
     padrao_flancos(-0.62, 0.45, 0.34, 0.72, 1.30)
+
+
+
+# ---- rodada 14: categorias novas (drone/navio/mesa/luminaria/
+# predio/controle/celular), cores por peca amostradas da foto ----
+def build_drone():
+    corpo_m = pmat("CorpoDroneCor", "corpo", "plastic", PRINCIPAL, 0.4)
+    rotor_m = pmat("RotorDroneCor", "rotor", "plastic", ESCURA, 0.55)
+    acento_m = pmat("AcentoDroneCor", "acento", "plastic", EXTRA, 0.4)
+    camera_m = pmat("CameraDroneCor", "camera", "plastic", ESCURA, 0.4)
+    # central body + top shell + accent stripe
+    soft_box("CorpoDrone", (0, 0, 0.88), (0.42, 0.34, 0.17), corpo_m, power=0.62)
+    soft_box("CascoDrone", (0, 0, 1.03), (0.34, 0.27, 0.09), corpo_m, power=0.6)
+    box("FaixaDrone", (0, -0.30, 0.92), (0.22, 0.05, 0.06), acento_m, 0.02)
+    # front obstacle sensors (two eyes) + status LED
+    for sx in (0.16, -0.16):
+        cyl("SensorDrone", (sx, -0.335, 0.90), 0.045, 0.04, camera_m,
+            (math.radians(90), 0, 0))
+        sphere("LenteSensorDrone", (sx, -0.36, 0.90), (0.028, 0.015, 0.028), VIDRO)
+    sphere("LedDrone", (0, -0.345, 0.78), (0.03, 0.015, 0.03), acento_m)
+    # 4 arms in X + motors + rotor discs with blades
+    for sx in (1, -1):
+        for sy in (1, -1):
+            mx, my = sx * 0.82, sy * 0.64
+            tube("BracoDrone", (sx * 0.28, sy * 0.20, 0.94), (mx, my, 1.02),
+                 0.055, corpo_m, r2=0.045)
+            cyl("MotorDrone", (mx, my, 1.06), 0.085, 0.11, rotor_m)
+            sphere("CapaMotorDrone", (mx, my, 1.13), (0.055, 0.055, 0.04), acento_m)
+            cyl("DiscoRotorDrone", (mx, my, 1.16), 0.37, 0.012, rotor_m)
+            for i in range(2):
+                a = math.radians(28 + i * 90 + (18 if sx * sy > 0 else -18))
+                box("PaRotorDrone", (mx, my, 1.175), (0.36, 0.045, 0.008),
+                    ESCURA, 0.004, rot=(0, 0, a))
+            # arm LED: front white-ish, rear accent
+            sphere("LedBracoDrone", (mx, my, 0.98), (0.035, 0.035, 0.025),
+                   BRANCO if sy < 0 else acento_m)
+    # gimbal camera under the nose
+    tube("SuporteCameraDrone", (0, -0.16, 0.76), (0, -0.22, 0.62), 0.045, rotor_m)
+    sphere("CameraDrone", (0, -0.24, 0.56), (0.13, 0.12, 0.13), camera_m)
+    cyl("LenteDrone", (0, -0.35, 0.56), 0.065, 0.05, VIDRO,
+        (math.radians(90), 0, 0))
+    sphere("BrilhoLenteDrone", (-0.025, -0.38, 0.60), (0.02, 0.01, 0.02), BRANCO)
+    # landing legs + skids
+    for sx in (0.30, -0.30):
+        tube("PernaDrone", (sx, 0.10, 0.78), (sx * 1.25, 0.16, 0.10), 0.035, rotor_m)
+        tube("PernaDroneTras", (sx, -0.22, 0.78), (sx * 1.25, -0.30, 0.10), 0.035, rotor_m)
+        tube("PatimDrone", (sx * 1.25, -0.42, 0.07), (sx * 1.25, 0.30, 0.07), 0.032, rotor_m)
+
+
+def build_navio():
+    casco_m = pmat("CascoNavioCor", "casco", "paint", PRINCIPAL, 0.4, 0.05)
+    super_m = pmat("SuperNavioCor", "superestrutura", "paint", BRANCO, 0.45, 0.05)
+    faixa_m = pmat("FaixaNavioCor", "faixa", "paint", EXTRA, 0.4, 0.05)
+    chamine_m = pmat("ChamineNavioCor", "chamine", "paint", faixa_m, 0.45, 0.05)
+    # hull: long profile, raked bow (+X), flat stern
+    profile("CascoNavio", [
+        (-1.42, 0.66), (0.95, 0.66), (1.38, 0.52), (1.52, 0.34),
+        (1.18, 0.14), (-1.18, 0.14), (-1.44, 0.30)], 0.36, casco_m,
+        bevel=0.03, taper=0.86)
+    box("ConvesNavio", (0, 0, 0.68), (1.42, 0.37, 0.035), faixa_m, 0.01)
+    box("LinhaAguaNavio", (0, 0, 0.24), (1.30, 0.375, 0.045), faixa_m, 0.01)
+    for sy in (0.365, -0.365):  # portholes + railing
+        for i in range(6):
+            cyl("VigiaNavio", (-1.05 + i * 0.38, sy, 0.44), 0.045, 0.02,
+                BRANCO, (math.radians(90), 0, 0))
+        tube("GuardaMaoNavio", (-1.35, sy, 0.82), (1.15, sy, 0.82), 0.014, CROMO)
+        for i in range(7):
+            cyl("PosteGuardaNavio", (-1.30 + i * 0.40, sy, 0.75), 0.011, 0.14, CROMO)
+    # containers: stacked boxes, sampled colour + signature palette
+    _pal = [tuple(PEC.get("conteiner") or (0.58, 0.06, 0.03)),
+            (0.02, 0.18, 0.55), (0.85, 0.42, 0.02), (0.03, 0.42, 0.16),
+            (0.55, 0.10, 0.35), (0.05, 0.35, 0.45)]
+    cont_mats = [mat(f"ConteinerCor{i}", c, 0.55, 0.15, "metal", 1.5)
+                 for i, c in enumerate(_pal)]
+    for row, yy in enumerate((0.19, -0.19)):
+        for lvl in range(2):
+            for i in range(4):
+                x = -0.62 + i * 0.52
+                z = 0.86 + lvl * 0.34
+                cm = cont_mats[(i + lvl * 2 + row * 3) % len(cont_mats)]
+                box("Conteiner", (x, yy, z), (0.24, 0.17, 0.16), cm, 0.012)
+                for k in range(3):  # corrugation ribs on the flank
+                    box("NervoConteiner", (x - 0.14 + k * 0.14,
+                                           yy + (0.175 if yy > 0 else -0.175), z),
+                        (0.016, 0.008, 0.145), cm, 0.004)
+    # superstructure aft (-X): bridge block, window bands, funnel
+    soft_box("SuperestruturaNavio", (-1.12, 0, 1.06), (0.30, 0.33, 0.40),
+             super_m, power=0.72)
+    for lvl in range(3):
+        for sy in (0.335, -0.335):
+            box("JanelaSuperNavio", (-1.12, sy, 0.92 + lvl * 0.24),
+                (0.24, 0.012, 0.07), VIDRO, 0.01)
+    box("PonteNavio", (-1.10, 0, 1.50), (0.34, 0.40, 0.09), super_m, 0.02)
+    box("VidroPonteNavio", (-0.94, 0, 1.50), (0.20, 0.41, 0.065), VIDRO, 0.015)
+    cyl("ChamineNavio", (-1.30, 0, 1.66), 0.13, 0.34, chamine_m)
+    cyl("ChamineTopoNavio", (-1.30, 0, 1.82), 0.135, 0.07, ESCURA)
+    tube("MastroNavio", (-1.05, 0, 1.54), (-1.05, 0, 1.98), 0.02, ESCURA)
+    box("RadarNavio", (-1.05, 0, 1.94), (0.16, 0.03, 0.025), BRANCO, 0.008)
+    # lifeboat on davits + bow mast + anchor
+    for sy in (0.40, -0.40):
+        soft_box("BoteNavio", (-1.12, sy, 1.18), (0.24, 0.07, 0.09),
+                 mat("BoteLaranja", (0.85, 0.30, 0.02), 0.5, 0.0, "plastic", 1.5),
+                 power=0.6)
+    tube("MastroProaNavio", (1.22, 0, 0.68), (1.22, 0, 1.28), 0.022, ESCURA)
+    tube("EstaiNavio", (1.22, 0, 1.24), (-0.85, 0, 1.55), 0.008, ESCURA)
+    box("AncoraNavio", (1.34, -0.30, 0.48), (0.05, 0.03, 0.12), ESCURA, 0.01)
+
+
+def build_mesa():
+    tampo_m = pmat("TampoMesaCor", "tampo", "wood", PRINCIPAL, 0.6)
+    pernas_m = pmat("PernasMesaCor", "pernas", "wood", tampo_m, 0.65)
+    if SUB == "redonda":
+        cyl("TampoMesaRedonda", (0, 0, 1.02), 0.78, 0.09, tampo_m, vertices=36)
+        cyl("BordaMesaRedonda", (0, 0, 0.965), 0.80, 0.035, pernas_m, vertices=36)
+        cyl("PedestalMesa", (0, 0, 0.50), 0.11, 0.92, pernas_m, r2=0.085)
+        cyl("BaseMesa", (0, 0, 0.05), 0.42, 0.09, pernas_m, vertices=32)
+        for i in range(4):
+            a = math.radians(45 + i * 90)
+            tube("PeMesaRedonda", (0, 0, 0.16),
+                 (math.cos(a) * 0.52, math.sin(a) * 0.52, 0.04), 0.04, pernas_m)
+    else:
+        box("TampoMesa", (0, 0, 1.04), (0.95, 0.52, 0.055), tampo_m, 0.03)
+        box("SaiaMesa", (0, 0, 0.94), (0.84, 0.43, 0.06), pernas_m, 0.015)
+        # drawer front + knob on the front apron
+        box("GavetaMesa", (0, -0.445, 0.94), (0.42, 0.02, 0.055), tampo_m, 0.01)
+        sphere("PuxadorMesa", (0, -0.475, 0.94), (0.035, 0.025, 0.035), CROMO)
+        for sx in (0.80, -0.80):
+            for sy in (0.40, -0.40):
+                tube("PernaMesa", (sx, sy, 0.98), (sx * 1.06, sy * 1.10, 0.04),
+                     0.055, pernas_m, r2=0.038)
+                cyl("PeMesa", (sx * 1.06, sy * 1.10, 0.025), 0.055, 0.05, ESCURA)
+        for sy in (0.43, -0.43):  # side stretchers
+            tube("TravessaMesa", (-0.84, sy, 0.30), (0.84, sy, 0.30), 0.032, pernas_m)
+    # object on top only when the photo shows a contrasting accent
+    _ac, _tp = PEC.get("acento"), PEC.get("tampo")
+    if _ac and _tp and sum((a - b) ** 2 for a, b in zip(_ac, _tp)) > 0.03 \
+            and DET.get("objeto_topo_frac", 1.0) > 0.04:
+        livro_m = pmat("LivroMesaCor", "acento", "plastic", EXTRA, 0.55)
+        box("LivroMesa", (-0.28, 0.05, 1.13), (0.24, 0.17, 0.035), livro_m, 0.01,
+            rot=(0, 0, math.radians(12)))
+        box("PaginasLivroMesa", (-0.28, 0.05, 1.145), (0.22, 0.155, 0.02), BRANCO, 0.008,
+            rot=(0, 0, math.radians(12)))
+
+
+def build_luminaria():
+    cupula_m = pmat("CupulaCor", "cupula", "fabric", PRINCIPAL, 0.85)
+    haste_m = pmat("HasteLuminariaCor", "haste", "metal", ESCURA, 0.4, 0.6)
+    base_m = pmat("BaseLuminariaCor", "base", "metal", haste_m, 0.45, 0.5)
+    bulbo_m = pmat("BulboCor", "bulbo", "plastic",
+                   mat("BulboPadrao", (0.95, 0.82, 0.5), 0.35, 0.0, "plastic", 1.0), 0.35)
+    chao = SUB == "chao"
+    stem_top = 1.42 if chao else 1.18
+    shade_z = stem_top + 0.34
+    # base + stem + neck joint
+    cyl("BaseLuminaria", (0, 0, 0.045), 0.34 if chao else 0.30, 0.09, base_m, vertices=32)
+    cyl("BaseLuminariaTopo", (0, 0, 0.11), 0.20, 0.06, base_m, vertices=32)
+    cyl("HasteLuminaria", (0, 0, (stem_top + 0.1) / 2), 0.035, stem_top - 0.05, haste_m)
+    sphere("JuntaLuminaria", (0, 0, stem_top), (0.06, 0.06, 0.06), haste_m)
+    # truncated-cone shade (lathe) + inner lining + rim rings
+    lathe("CupulaLuminaria", (0, 0, 0), [
+        (0.46, shade_z - 0.34), (0.40, shade_z - 0.10),
+        (0.335, shade_z + 0.16), (0.32, shade_z + 0.20)], cupula_m, segments=36)
+    lathe("ForroCupula", (0, 0, 0), [
+        (0.44, shade_z - 0.33), (0.385, shade_z - 0.10),
+        (0.32, shade_z + 0.15)], bulbo_m, segments=36)
+    torus("AroCupulaBaixo", (0, 0, shade_z - 0.34), 0.46, 0.018, cupula_m)
+    torus("AroCupulaTopo", (0, 0, shade_z + 0.20), 0.32, 0.016, cupula_m)
+    # bulb glowing under the shade + socket + pull chain
+    cyl("SoqueteLuminaria", (0, 0, shade_z - 0.16), 0.055, 0.12, haste_m)
+    sphere("BulboLuminaria", (0, 0, shade_z - 0.30), (0.11, 0.11, 0.13), bulbo_m)
+    for i in range(5):
+        sphere("CorrenteLuminaria", (0.30, -0.18, shade_z - 0.36 - i * 0.055),
+               (0.016, 0.016, 0.016), CROMO)
+    sphere("PuxadorLuminaria", (0.30, -0.18, shade_z - 0.68), (0.03, 0.03, 0.045), haste_m)
+
+
+def build_predio():
+    parede_m = pmat("ParedePredioCor", "parede", "plaster", PRINCIPAL, 0.85)
+    janela_m = pmat("JanelaPredioCor", "janela", "glass", VIDRO, 0.15, 0.4)
+    acesa_m = pmat("JanelaAcesaCor", "janela_acesa", "glass",
+                   mat("JanelaAcesaPadrao", (0.95, 0.72, 0.30), 0.4, 0.0, "plastic", 1.0), 0.4)
+    porta_m = pmat("PortaPredioCor", "porta", "wood", MARROM, 0.65)
+    telhado_m = pmat("TelhadoPredioCor", "telhado", "plaster", parede_m, 0.85)
+    H = 2.35
+    box("Predio", (0, 0, H / 2), (0.62, 0.50, H / 2), parede_m, 0.025)
+    box("PlatibandaPredio", (0, 0, H + 0.05), (0.66, 0.54, 0.06), telhado_m, 0.015)
+    box("BasePredio", (0, 0, 0.09), (0.65, 0.53, 0.10),
+        shade_mat("BasePredioCor", "parede", 0.62, "plaster",
+                  col("principal", (0.5, 0.45, 0.4)), 0.85), 0.015)
+    rows = 7
+    for r in range(rows):
+        z = 0.42 + r * (H - 0.62) / max(1, rows - 1)
+        for c in range(4):  # front (-Y) window grid, some lit
+            x = -0.45 + c * 0.30
+            lit = (r * 4 + c) % 5 == 0
+            box("JanelaPredio", (x, -0.505, z), (0.095, 0.014, 0.115),
+                acesa_m if lit else janela_m, 0.008)
+            box("PeitorilPredio", (x, -0.51, z - 0.135), (0.11, 0.02, 0.018), telhado_m, 0.005)
+        for sx in (0.625, -0.625):  # side windows
+            for c in range(3):
+                y = -0.30 + c * 0.30
+                lit = (r * 3 + c + (1 if sx > 0 else 2)) % 6 == 0
+                box("JanelaLateralPredio", (sx, y, z), (0.014, 0.09, 0.115),
+                    acesa_m if lit else janela_m, 0.008)
+    # entrance: door, canopy, steps, sign band
+    box("PortaPredio", (0, -0.51, 0.30), (0.16, 0.02, 0.30), porta_m, 0.01)
+    box("VidroPortaPredio", (0, -0.525, 0.40), (0.11, 0.01, 0.16), janela_m, 0.008)
+    box("MarquisePredio", (0, -0.62, 0.66), (0.30, 0.14, 0.03), telhado_m, 0.01)
+    box("DegrauPredio", (0, -0.62, 0.05), (0.28, 0.16, 0.05), telhado_m, 0.01)
+    # roof water tank + antenna + AC boxes on the flank
+    cyl("CaixaAguaPredio", (0.32, 0.18, H + 0.24), 0.20, 0.28,
+        mat("CaixaAguaCor", (0.75, 0.72, 0.68), 0.6, 0.0, "plastic", 1.5), vertices=24)
+    cyl("TampaCaixaAgua", (0.32, 0.18, H + 0.40), 0.21, 0.05, telhado_m, vertices=24)
+    tube("AntenaPredio", (-0.38, 0.15, H + 0.08), (-0.38, 0.15, H + 0.62), 0.014, ESCURA)
+    tube("AntenaPredioCruz", (-0.52, 0.15, H + 0.52), (-0.24, 0.15, H + 0.52), 0.010, ESCURA)
+    for r in range(3):
+        box("ArCondPredio", (0.645, -0.30 + r * 0.30, 0.85 + r * 0.55),
+            (0.035, 0.13, 0.11), BRANCO, 0.012)
+
+
+def build_controle():
+    corpo_m = pmat("CorpoControleCor", "corpo", "plastic", PRINCIPAL, 0.45)
+    analog_m = pmat("AnalogicoCor", "analogico", "rubber", ESCURA, 0.8)
+    acento_m = pmat("AcentoControleCor", "acento", "plastic", EXTRA, 0.4)
+    # main shell + two angled grips (centre bottom stays open)
+    soft_box("CorpoControle", (0, 0, 0.78), (0.80, 0.30, 0.30), corpo_m, power=0.66)
+    for sx in (1, -1):
+        soft_box("GripControle", (sx * 0.66, 0.02, 0.42), (0.21, 0.27, 0.44),
+                 corpo_m, rot=(0, math.radians(sx * -16), 0), power=0.62)
+        # shoulder buttons / triggers on top rear
+        box("BotaoOmbroControle", (sx * 0.52, 0.16, 1.06), (0.20, 0.12, 0.055),
+            analog_m, 0.02)
+        box("GatilhoControle", (sx * 0.52, 0.26, 0.96), (0.18, 0.07, 0.10),
+            corpo_m, 0.02)
+    # touchpad + LED strip + speaker holes (front -Y)
+    box("TouchpadControle", (0, -0.295, 0.92), (0.24, 0.02, 0.13), analog_m, 0.015)
+    box("LedControle", (0, -0.305, 0.74), (0.16, 0.012, 0.022), acento_m, 0.006)
+    for i in range(4):
+        cyl("AltoFalanteControle", (-0.09 + i * 0.06, -0.30, 0.62), 0.012, 0.02,
+            ESCURA, (math.radians(90), 0, 0))
+    # d-pad (left)
+    box("DpadControleV", (-0.52, -0.30, 0.88), (0.055, 0.025, 0.16), analog_m, 0.01)
+    box("DpadControleH", (-0.52, -0.30, 0.88), (0.16, 0.025, 0.055), analog_m, 0.01)
+    # analog sticks: base ring + stem + dished cap
+    for sx, zz in ((-0.34, 0.62), (0.22, 0.62)):
+        cyl("BaseAnalogico", (sx, -0.30, zz), 0.115, 0.03, analog_m,
+            (math.radians(90), 0, 0))
+        cyl("HasteAnalogico", (sx, -0.35, zz), 0.045, 0.09, analog_m,
+            (math.radians(90), 0, 0))
+        cyl("CapAnalogico", (sx, -0.40, zz), 0.105, 0.045, analog_m,
+            (math.radians(90), 0, 0))
+        torus("BordaAnalogico", (sx, -0.425, zz), 0.085, 0.02, analog_m,
+              (math.radians(90), 0, 0))
+    # action buttons (right): sampled colour leads the palette
+    _pal = [tuple(PEC.get("botao") or (0.85, 0.55, 0.02)),
+            (0.75, 0.05, 0.04), (0.04, 0.55, 0.14), (0.03, 0.22, 0.80)]
+    for i, (dx, dz) in enumerate(((0, 0.14), (0.14, 0), (0, -0.14), (-0.14, 0))):
+        cyl("BotaoAcaoControle", (0.54 + dx, -0.30, 0.88 + dz), 0.062, 0.035,
+            mat(f"BotaoAcaoCor{i}", _pal[i % len(_pal)], 0.35, 0.0, "plastic", 1.5),
+            (math.radians(90), 0, 0))
+    # start/select pills
+    for sx in (0.34, -0.34):
+        box("BotaoMenuControle", (sx, -0.30, 0.98), (0.055, 0.018, 0.028),
+            acento_m, 0.008)
+
+
+def build_celular():
+    moldura_m = pmat("MolduraCelularCor", "moldura", "metal", ESCURA, 0.35, 0.6)
+    tela_m = shade_mat("TelaCelularCor", "tela", 1.15, "glass",
+                       (0.01, 0.05, 0.22), 0.12, 0.3)
+    acento_m = pmat("AcentoCelularCor", "acento", "metal", CROMO, 0.3, 0.7)
+    # slab body, screen on the front (-Y)
+    # rodada 16: espessura real (0.064 total p/ 0.70 de largura;
+    # antes 0.11 lia tijolo) e tela sem clarear 2.6x (azul demais)
+    soft_box("CorpoCelular", (0, 0, 0.80), (0.35, 0.032, 0.74), moldura_m, power=0.80)
+    box("TelaCelular", (0, -0.030, 0.82), (0.315, 0.008, 0.68), tela_m, 0.012)
+    # wallpaper band + app icon grid + dock (screen content)
+    box("PapelParedeCelular", (0, -0.040, 1.18), (0.30, 0.006, 0.30),
+        shade_mat("PapelParedeCor", "tela", 2.2, "glass", (0.05, 0.25, 0.70), 0.15, 0.2), 0.008)
+    _pal = [(0.75, 0.08, 0.06), (0.90, 0.55, 0.02), (0.05, 0.60, 0.18),
+            (0.03, 0.30, 0.85), (0.55, 0.10, 0.65), (0.02, 0.65, 0.70)]
+    for r in range(3):
+        for c in range(4):
+            box("IconeCelular", (-0.225 + c * 0.15, -0.042, 0.78 - r * 0.19),
+                (0.052, 0.006, 0.052),
+                mat(f"IconeCor{(r * 4 + c) % len(_pal)}",
+                    _pal[(r * 4 + c) % len(_pal)], 0.4, 0.0, "plastic", 1.5), 0.012)
+    box("DockCelular", (0, -0.040, 0.20), (0.29, 0.006, 0.075),
+        mat("DockCor", (0.85, 0.87, 0.90), 0.4, 0.0, "plastic", 1.5), 0.01)
+    # punch-hole camera + speaker slit + home bar
+    cyl("CameraFrontalCelular", (0, -0.042, 1.42), 0.028, 0.015, ESCURA,
+        (math.radians(90), 0, 0))
+    box("AltoFalanteCelular", (0, -0.036, 1.50), (0.09, 0.008, 0.012), ESCURA, 0.004)
+    box("BarraHomeCelular", (0, -0.042, 0.10), (0.11, 0.006, 0.014), acento_m, 0.005)
+    # side buttons + bottom port/speaker holes
+    box("BotaoVolumeCelular", (0.355, 0, 1.08), (0.012, 0.03, 0.14), acento_m, 0.005)
+    box("BotaoPowerCelular", (0.355, 0, 0.86), (0.012, 0.03, 0.08), acento_m, 0.005)
+    box("PortaCelular", (0, 0, 0.055), (0.07, 0.025, 0.012), ESCURA, 0.004)
+    for i in range(4):
+        cyl("FuroSomCelular", (0.16 + i * 0.045, 0, 0.055), 0.011, 0.014, ESCURA)
+    # rear camera island (+Y) with two lenses + flash
+    soft_box("IlhaCameraCelular", (-0.16, 0.038, 1.24), (0.15, 0.018, 0.24),
+             moldura_m, power=0.7)
+    for dz in (0.11, -0.11):
+        cyl("LenteTraseiraCelular", (-0.16, 0.058, 1.24 + dz), 0.062, 0.02,
+            ESCURA, (math.radians(90), 0, 0))
+        cyl("VidroLenteCelular", (-0.16, 0.070, 1.24 + dz), 0.04, 0.01,
+            VIDRO, (math.radians(90), 0, 0))
+    sphere("FlashCelular", (0.08, 0.040, 1.35), (0.03, 0.015, 0.03), BRANCO)
 
 
 def join_by_material():
@@ -3043,7 +4008,11 @@ BUILDERS = {"carro": build_carro, "cadeira": build_cadeira,
             "arvore": build_arvore, "guitarra": build_guitarra,
             "caminhao": build_caminhao, "trem": build_trem,
             "helicoptero": build_helicoptero, "foguete": build_foguete,
-            "sofa": build_sofa, "tenis": build_tenis}
+            "sofa": build_sofa, "tenis": build_tenis,
+            "drone": build_drone, "navio": build_navio,
+            "mesa": build_mesa, "luminaria": build_luminaria,
+            "predio": build_predio, "controle": build_controle,
+            "celular": build_celular}
 (build_moto_custom if CUSTOM else BUILDERS.get(tipo, build_objeto))()
 # silhouette-aspect fidelity: widen/narrow + counter-scale height
 # toward the photo's measured aspect (vehicles already measure
@@ -3052,7 +4021,9 @@ _BASE_ASPECT = {"animal": 1.30, "dinossauro": 1.75, "casa": 1.05,
                 "arvore": 0.80, "guitarra": 0.40, "cadeira": 0.60,
                 "robo": 0.62, "objeto": 1.0, "barco": 1.05,
                 "aviao": 1.95, "foguete": 0.42, "sofa": 1.55,
-                "tenis": 1.95, "helicoptero": 1.85}
+                "helicoptero": 1.85, "drone": 1.80, "navio": 1.90,
+                "mesa": 1.45, "luminaria": 0.65, "predio": 0.60,
+                "controle": 1.55, "celular": 0.45}
 if tipo in _BASE_ASPECT and MED.get("aspect") and not CUSTOM:
     _f = clamp((MED["aspect"] / _BASE_ASPECT[tipo]) ** 0.5, 0.84, 1.20)
     if abs(_f - 1) > 0.03:
@@ -3078,11 +4049,21 @@ if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
               "objeto": (32, 0.32), "caminhao": (42, 0.30),
               "trem": (40, 0.30), "helicoptero": (44, 0.38),
               "foguete": (24, 0.26), "sofa": (30, 0.34),
-              "tenis": (42, 0.34)}
+              "tenis": (42, 0.34), "drone": (38, 0.42),
+              "navio": (42, 0.30), "mesa": (34, 0.36),
+              "luminaria": (22, 0.26), "predio": (30, 0.30),
+              "controle": (26, 0.38), "celular": (24, 0.26)}
     az, elev = angles.get(tipo, (32, 0.32))
     if CUSTOM:  # site illustration: side 3/4, dark blue mirrored studio
-        render_studio(preview, azimuth=16, elevation=0.14, res_x=1080,
-                      res_y=760, target_frac=0.46, theme="azul", zoom=0.90)
+        # rodada 12: 960x676 -> 864x608 (render -1.3s, same look at
+        # Discord size; custom was the slowest preview)
+        render_studio(preview, azimuth=16, elevation=0.14, res_x=864,
+                      res_y=608, target_frac=0.46, theme="azul", zoom=0.90)
     else:
+        # tall thin models (celular/guitarra/predio) cropped at the
+        # default zoom: pull back a little for those categories
+        _zoom = 1.12 if tipo in ("celular", "guitarra", "predio",
+                                 "luminaria", "foguete") else 0.92
         render_studio(preview, azimuth=az, elevation=elev, res_x=720,
-                      res_y=720)
+                      res_y=720, zoom=_zoom)
+

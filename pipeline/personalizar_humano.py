@@ -15,8 +15,8 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from texturas import image_from_rgba, mat_textured
 from primitivas import (apply_pending, box as _pbox, cone as _pcone,
-                        cyl as _pcyl, finish as _finish, sphere as _psphere,
-                        torus as _ptorus)
+                        cyl as _pcyl, finish as _finish, scale_about,
+                        sphere as _psphere, torus as _ptorus)
 
 
 def _sphere(name, loc, scale, material):
@@ -76,7 +76,11 @@ MATS = {
     "mouth": mat("Boca", (0.25, 0.05, 0.05), 0.5, "skin", 2.0),
     "print": mat("Estampa", col("print_color", (0.8, 0.6, 0.02)), 0.8,
                  "fabric", 5.0),
-    "sole": mat("Sola", (0.9, 0.9, 0.88), 0.9, "rubber", 4.0),
+    "sole": mat("Sola", col("sole_color", (0.9, 0.9, 0.88)), 0.9, "rubber", 4.0),
+    "sleeve": mat("Manga", col("sleeve_color", col("shirt", (0.012, 0.012, 0.015))),
+                  0.88, "fabric", 7.0),
+    "glasses": mat("OculosCor", col("glasses_color", (0.01, 0.01, 0.01)),
+                   0.35, "plastic", 2.0),
     "stitch": mat("Costura", (0.55, 0.42, 0.18), 0.8, "fabric", 6.0),
     "vestido": mat("Vestido", col("vestido_cor", col("shirt", (0.5, 0.05, 0.25))),
                    0.85, "fabric", 7.0),
@@ -148,6 +152,14 @@ if _med.get("cabeca_frac"):
     print("PROPORCOES cabeca", round(head_f, 2), "ombro", round(shoulder_f, 2),
           "perna_split", split)
 
+# clothing extents measured from the photo (rodada 10): dress/shorts
+# hem and sleeve end follow THIS outfit instead of fixed bands
+_barra = _med.get("barra_frac")
+_hem_z = min(0.45, max(0.20, 1.0 - _barra)) if _barra else 0.36
+_sleeve_z = (min(0.80, max(0.54, 1.0 - _med["manga_frac"]))
+             if _med.get("manga_frac") else 0.68)
+print("ROUPA barra_z", round(_hem_z, 2), "manga_z", round(_sleeve_z, 2))
+
 for poly in mesh.polygons:
     c = sum((verts[i] for i in poly.vertices), verts[poly.vertices[0]] * 0) / len(poly.vertices)
     z = (c.z - zmin) / H
@@ -157,17 +169,17 @@ for poly in mesh.polygons:
     elif z < 0.52:
         if x > 0.22:
             key = "skin"  # hands hang beside thighs
-        elif (COLORS.get("vestido") or COLORS.get("subtipo")=="vestido") and z < 0.36:
+        elif (COLORS.get("vestido") or COLORS.get("subtipo")=="vestido") and z < _hem_z:
             key = "skin"  # bare legs below the dress hem
         elif (COLORS.get("vestido") or COLORS.get("subtipo")=="vestido"):
             key = "shirt"  # dress covers hips/thighs (skirt mesh adds flare)
-        elif COLORS.get("shorts") and z < 0.34:
+        elif COLORS.get("shorts") and z < _hem_z:
             key = "skin"  # bare legs under shorts
         else:
             key = "jeans"
     elif z < 0.82:
         # torso + sleeves = shirt; forearms = skin unless long sleeve
-        if x < 0.20 or z > 0.68 or COLORS.get("long_sleeve"):
+        if x < 0.20 or z > _sleeve_z or COLORS.get("long_sleeve"):
             key = "shirt"
         else:
             key = "skin"
@@ -214,7 +226,7 @@ if COLORS.get("glasses"):
     for _sx in (1, -1):
         _ptorus("Oculos",
                 (_hx_max + 0.012, _sx * _head_r * 0.42, zmin + H * 0.925),
-                _head_r * 0.34, 0.006, MATS["dark"],
+                _head_r * 0.34, 0.006, MATS["glasses"],
                 rot=(0, _math.radians(90), 0), major_seg=24, minor_seg=8)
     _pbox("PonteOculos", (_hx_max + 0.012, 0, zmin + H * 0.93),
           (0.005, _head_r * 0.25, 0.005), MATS["dark"], bevel_w=0.002)
@@ -270,17 +282,25 @@ if not COLORS.get("hat"):
                                zmin + H * 0.915),
                  (_head_r * 0.16, _head_r * 0.10, _head_r * 0.30), MATS["hair"])
     elif _hair_style == "longo":
+        # length from the photo: lowest dark mass beside the face
+        _hair_len = min(1.55, max(0.65,
+                        ((_med.get("cabelo_ate_frac", 0.28) - 0.12) / 0.16)))
         _sphere("CabeloTopo", (_hcx - _head_r * 0.10, 0, _hair_top_z),
                 (_head_r * 1.08, _head_r * 1.08, _head_r * 0.62), MATS["hair"])
-        # back panel + side locks falling to the shoulders
-        _sphere("CabeloCostas", (_hcx - _head_r * 0.72, 0, zmin + H * 0.86),
-                (_head_r * 0.55, _head_r * 1.05, _head_r * 1.55), MATS["hair"])
+        # back panel + side locks, falling as far as the photo shows
+        _sphere("CabeloCostas", (_hcx - _head_r * 0.72, 0,
+                                 zmin + H * (0.86 - 0.035 * (_hair_len - 1))),
+                (_head_r * 0.55, _head_r * 1.05,
+                 _head_r * 1.55 * _hair_len), MATS["hair"])
         for _sy in (1, -1):
             _sphere("CabeloLateral", (_hcx - _head_r * 0.15,
-                                      _sy * _head_r * 0.98, zmin + H * 0.875),
-                    (_head_r * 0.62, _head_r * 0.34, _head_r * 1.25), MATS["hair"])
+                                      _sy * _head_r * 0.98,
+                                      zmin + H * (0.875 - 0.04 * (_hair_len - 1))),
+                    (_head_r * 0.62, _head_r * 0.34,
+                     _head_r * 1.25 * _hair_len), MATS["hair"])
             _sphere("CabeloPonta", (_hcx - _head_r * 0.2,
-                                    _sy * _head_r * 0.95, zmin + H * 0.795),
+                                    _sy * _head_r * 0.95,
+                                    zmin + H * (0.795 - 0.075 * (_hair_len - 1))),
                     (_head_r * 0.5, _head_r * 0.3, _head_r * 0.45), MATS["hair"])
     else:  # curto: neat cap with slight volume + fringe line
         _sphere("CabeloTopo", (_hcx - _head_r * 0.10, 0, _hair_top_z),
@@ -393,7 +413,7 @@ def _print_decal():
                     + np.roll(mask, 1, 1) + np.roll(mask, -1, 1)) / 5.0
         crop[:, :, 3] = np.clip(mask * 1.4, 0, 1)
         # cap texture size for the .glb
-        step = max(1, max(crop.shape[:2]) // (128 if os.environ.get("SOL_LIGHT_MODE") == "1" else 256))
+        step = max(1, max(crop.shape[:2]) // 256)
         crop = crop[::step, ::step]
         tex = image_from_rgba("estampa_foto", crop)
 
@@ -490,10 +510,11 @@ for _sy in (1, -1):
     _fy = sum(v.y for v in _foot) / len(_foot)
     _box("Sola", ((_fx0 + _fx1) / 2, _fy, zmin + 0.012),
          ((_fx1 - _fx0) / 2 + 0.008, 0.055, 0.014), MATS["sole"])
+    _accent = MATS["print"] if COLORS.get("has_print") else MATS["shoe"]
     _box("Entressola", ((_fx0 + _fx1) / 2, _fy, zmin + 0.027),
-         ((_fx1 - _fx0) / 2, 0.053, 0.007), MATS["print"])
+         ((_fx1 - _fx0) / 2, 0.053, 0.007), _accent)
     _sphere("Calcanhar", (_fx0 + 0.018, _fy, zmin + H * 0.032),
-            (0.035, 0.052, 0.038), MATS["print"])
+            (0.035, 0.052, 0.038), _accent)
     _sphere("Biqueira", (_fx1 - 0.02, _fy, zmin + H * 0.028),
             (0.045, 0.05, 0.028), MATS["white"])
     for _i in range(3):
@@ -516,19 +537,28 @@ for _sy in (1, -1):
 
 # --- dress flare, backpack, collar and sleeve cuffs (rodada 4) ---
 if (COLORS.get("vestido") or COLORS.get("subtipo")=="vestido"):
-    _sphere("SaiaVestido", (0, 0, zmin + H * 0.455),
-            (0.190, 0.240, H * 0.105), MATS["vestido"])
-    _sphere("SaiaVestidoBaixo", (0, 0, zmin + H * 0.380),
-            (0.210, 0.268, H * 0.075), MATS["vestido"])
-    _ptorus("BarraVestido", (0, 0, zmin + H * 0.335), 0.245, 0.012,
-            MATS["print"], major_seg=36, minor_seg=8)
+    _skirt_top = 0.545
+    # rodada 11: A-line frustum (waist -> hem) instead of two stacked
+    # spheres, which read as a bulbous pot; hem flare follows length
+    _hem_r = 0.175 + max(0.0, _skirt_top - _hem_z) * 0.10
+    _skirt = _pcyl("SaiaVestido", (0, 0, zmin + H * (_skirt_top + _hem_z) / 2),
+                   _hem_r, H * max(0.06, _skirt_top - _hem_z),
+                   MATS["vestido"], r2=0.128, vertices=36)
+    scale_about(_skirt, (0, 0, zmin + H * (_skirt_top + _hem_z) / 2),
+                (0.80, 1.16, 1.0))
+    _barra = _ptorus("BarraVestido", (0, 0, zmin + H * _hem_z), _hem_r,
+                     0.010,
+                     MATS["print"] if COLORS.get("has_print")
+                     else MATS["vestido"], major_seg=36, minor_seg=8)
+    scale_about(_barra, (0, 0, zmin + H * _hem_z), (0.80, 1.16, 1.0))
     _ptorus("CintoVestido", (0, 0, zmin + H * 0.545), 0.160, 0.016,
             MATS["print"], major_seg=32, minor_seg=8)
     for _i in range(10):  # hem pleats
         _a = _i * 2 * _math.pi / 10
-        _box("PregaSaia", (_math.cos(_a) * 0.20, _math.sin(_a) * 0.255,
-                           zmin + H * 0.405),
-             (0.010, 0.010, H * 0.045), MATS["vestido"],
+        _box("PregaSaia", (_math.cos(_a) * _hem_r * 0.76,
+                           _math.sin(_a) * _hem_r * 1.10,
+                           zmin + H * (_hem_z + 0.06)),
+             (0.007, 0.007, H * 0.038), MATS["vestido"],
              rot=(0, _math.cos(_a) * 0.22, 0))
 if COLORS.get("mochila"):
     _box("Mochila", (-0.205, 0, zmin + H * 0.685),
@@ -556,8 +586,10 @@ for _sy in (1, -1):
     if _arm:
         _ax = sum(v.x for v in _arm) / len(_arm)
         _ay = sum(v.y for v in _arm) / len(_arm)
-        _sphere("PunhoManga", (_ax, _ay, zmin + H * 0.655),
-                (0.062, 0.062, 0.045), MATS["shirt"])
+        _sphere("PunhoManga", (_ax, _ay,
+                               zmin + H * (0.655 if not COLORS.get("long_sleeve")
+                                           else max(0.56, _sleeve_z - 0.02))),
+                (0.062, 0.062, 0.045), MATS["sleeve"])
 
 # merge detail objects by material (curls, spikes, folds...) so the
 # .glb stays small; body mesh and photo decal stay untouched
@@ -588,6 +620,7 @@ apply_pending()
 if os.environ.get("SOL_LIGHT_MODE") != "1":
     _join_details()
 
+# Exporta antes da previa (Render free: ver montar_objeto.py)
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.export_scene.gltf(filepath=out, export_format="GLB")
 print("GLB_EXPORTED", out, flush=True)

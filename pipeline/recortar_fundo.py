@@ -23,28 +23,50 @@ MODELS = os.environ.get(
     "SOL_MODELS_DIR",
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                  "models"))
+# Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
+# (512MB). O bot do Discord usa ~/workspace/tools/ sem esta variavel
+# e continua com qualidade total.
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 MAX_SIZE = 640 if LIGHT else 1024
 
+_sessions = {}
+
+
+def _session(model):
+    """Cache ONNX sessions in-process (rodada 12): creating one costs
+    ~0.4s (u2netp) to ~1.6s (isnet, 171MB) and _mask used to pay it
+    on every call -- zoom/inset second passes and the difficult-case
+    second isnet run each reloaded the model for identical results."""
+    if model not in _sessions:
+        path = os.path.join(MODELS, model, f"{model}.onnx")
+        if not os.path.exists(path) and model != "u2netp":
+            # Render free: isnet (171MB) nao vai no pacote; as
+            # segundas opinioes rodam com o u2netp leve mesmo.
+            print(f"modelo {model} ausente, usando u2netp")
+            model = "u2netp"
+            path = os.path.join(MODELS, model, f"{model}.onnx")
+            if model in _sessions:
+                _sessions[model] = _sessions[model]
+                return _sessions[model]
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1 if LIGHT else (os.cpu_count() or 4)
+        opts.inter_op_num_threads = 1
+        if LIGHT:
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
+            opts.graph_optimization_level = \
+                ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        _sessions[model] = ort.InferenceSession(
+            path, sess_options=opts, providers=["CPUExecutionProvider"])
+    return _sessions[model]
+
 
 def _mask(img, model, size, mean, std):
-    path = os.path.join(MODELS, model, f"{model}.onnx")
-    if not os.path.exists(path) and model != "u2netp":
-        # Render free: isnet (171MB) nao vai no pacote; u2netp assume.
-        print(f"modelo {model} ausente, usando u2netp")
+    if LIGHT and model != "u2netp" and not os.path.exists(
+            os.path.join(MODELS, model, f"{model}.onnx")):
         model, size = "u2netp", 320
         mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
-        path = os.path.join(MODELS, model, f"{model}.onnx")
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 1 if LIGHT else (os.cpu_count() or 4)
-    opts.inter_op_num_threads = 1
-    if LIGHT:
-        opts.enable_cpu_mem_arena = False
-        opts.enable_mem_pattern = False
-        opts.graph_optimization_level = \
-            ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
-    sess = ort.InferenceSession(path, sess_options=opts,
-                                providers=["CPUExecutionProvider"])
+    sess = _session(model)
     im = img.resize((size, size), Image.Resampling.LANCZOS)
     pixels = np.asarray(im)
     levels = np.arange(256, dtype=np.float64) / max(pixels.max(), 1e-6)
@@ -53,7 +75,6 @@ def _mask(img, model, size, mean, std):
         lookup = ((levels - mean[c]) / std[c]).astype(np.float32)
         tensor[0, c] = lookup[pixels[:, :, c]]
     pred = sess.run(None, {sess.get_inputs()[0].name: tensor})[0][:, 0]
-    del sess
     pred = np.squeeze(pred)
     ma, mi = pred.max(), pred.min()
     pred = (pred - mi) / max(ma - mi, 1e-6)
@@ -100,12 +121,19 @@ def _rescue_thin_lines(img, mask):
                     best = (cur, start, x)
                 cur = 0
         length, x0, x1 = best
-        if length < 0.38 * w:
+        # rodada 9: a small subject's rotor is short in frame terms
+        # (250px of 720) but spans the subject box; judge the run
+        # against the subject width too, with a stricter thinness
+        # test below for those shorter runs
+        small_subject = length < 0.38 * w
+        if small_subject and not (length > 0.85 * (bx1 - bx0)
+                                  and length > 0.10 * w):
             continue
-        if y > by0 + 0.5 * (by1 - by0):
-            continue  # rotor/wing/antenna live in the upper half
-        if x1 < bx0 - 0.1 * w or x0 > bx1 + 0.1 * w:
-            continue  # must touch the subject's column range
+        if y > by0 + 0.5 * (by1 - by0) or y < by0 - 0.30 * (by1 - by0):
+            continue  # rotor/wing/antenna live near the subject top
+        overlap = min(x1, bx1) - max(x0, bx0)
+        if overlap < 0.35 * length:
+            continue  # window/frame edges beside the subject (rodada 9)
         # thin: rows a few px away are not equally dark over the run
         thick = 0
         for dy in (-9, 9):
@@ -114,6 +142,13 @@ def _rescue_thin_lines(img, mask):
                 thick += 1
         if thick == 2:
             continue
+        if small_subject:
+            # clutter rectangles are thick: a real rotor/wing line
+            # is gone a few px above and below
+            near = [dark[yy, x0:x1].mean() for yy in (y - 7, y + 7)
+                    if 0 <= yy < h]
+            if near and max(near) > 0.35:
+                continue
         # mostly outside the current mask (else already captured)
         if (a[y, x0:x1] > 128).mean() > 0.55:
             continue
@@ -139,35 +174,412 @@ def _rescue_thin_lines(img, mask):
     return Image.fromarray(a.clip(0, 255).astype("uint8"), "L")
 
 
+def _cover(mask):
+    return float((np.asarray(mask) > 128).mean())
+
+
+def _suspicious(mask):
+    """Mask probably swallowed background (rodada 9, measured on the
+    test sets): a second component >=9% of the mask (rug + picture
+    frame, skyline chunk, UI bars) almost never happens for a clean
+    single subject (0/60 old, 1/51 new), and mask plastered along
+    the left/right/top edge is skyline/UI, not subject. Only these
+    pay the isnet second opinion."""
+    a = np.asarray(mask) > 128
+    if a.mean() < 0.04:
+        return False
+    edge = max(a[:, :3].mean(), a[:, -3:].mean(), a[2:6, :].mean())
+    if edge > 0.30 and a.mean() > 0.10:
+        return True
+    # sparse mask spread over a wide box = subject + rug/frame/
+    # skyline merged into one component (rodada 9 room cases);
+    # bbox cap keeps tall single subjects (humano) out
+    ys, xs = np.where(a)
+    bbox_frac = 0.0
+    if len(xs):
+        bw, bh = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
+        bbox_frac = bw * bh / a.size
+        fill = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1].mean()
+        # rodada 12: a tall narrow box (aspect < 0.75) is a single
+        # upright subject (foguete normal/espelhado, aspect 0.59,
+        # paid ~4s of isnet that was always rejected), not a room
+        # rug+frame merge -- every spread-rule room/street case in
+        # the 129-case scan had aspect >= 1.34
+        if 0.42 < bbox_frac < 0.55 and fill < 0.45 \
+                and 0.10 < a.mean() < 0.22 and bw / bh >= 0.75:
+            return True
+    small = np.asarray(Image.fromarray((a * 255).astype("uint8"))
+                       .resize((220, max(1, int(220 * a.shape[0] / a.shape[1]))),
+                               Image.Resampling.NEAREST)) > 128
+    h, w = small.shape
+    seen = np.zeros_like(small)
+    sizes = []
+    for sy in range(h):
+        for sx in range(w):
+            if seen[sy, sx] or not small[sy, sx]:
+                continue
+            stack, n = [(sx, sy)], 0
+            seen[sy, sx] = True
+            while stack:
+                x, y = stack.pop()
+                n += 1
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if 0 <= nx < w and 0 <= ny < h and not seen[ny, nx] and small[ny, nx]:
+                        seen[ny, nx] = True
+                        stack.append((nx, ny))
+            sizes.append(n)
+    sizes.sort(reverse=True)
+    # rodada 12: second component only pays isnet when the mask box
+    # sprawls over most of the frame (room rug+frame cases, bbox
+    # 0.675, isnet accepted and cover collapsed 0.25 -> 0.07). A
+    # compact box with a detached piece is the subject itself
+    # (moto de frente: retrovisores, bbox 0.38; trem na rua 0.30 --
+    # isnet was paid ~5s and always rejected there)
+    return (len(sizes) > 1 and sizes[1] >= 0.09 * sum(sizes)
+            and bbox_frac > 0.5)
+
+
+def _ui_bands(img):
+    """Screenshot chrome / letterbox (rodada 13): flat full-width
+    bands at the top/bottom edge with a sharp jump into the photo
+    (status bar + app header, bottom nav). Segmenting them in
+    poisons the mask (UI circles under a moto made it 'humano',
+    a UI line + building made a plane 'animal'). A gradual sky
+    gradient does not qualify: each band row must be >=85% one
+    flat colour and the boundary must jump. Returns (top, bottom)
+    of the photo region."""
+    a = np.asarray(img).astype(np.int16)
+    h, w = a.shape[:2]
+    if h < 200:
+        return 0, h
+    q = (a // 24).astype(np.int32)
+    key = q[:, :, 0] * 121 + q[:, :, 1] * 11 + q[:, :, 2]
+    flat = np.zeros(h, dtype=bool)
+    rowcol = np.zeros((h, 3))
+    lum_px = a.mean(axis=2)
+    for y in range(h):
+        vals, counts = np.unique(key[y], return_counts=True)
+        flat[y] = counts.max() > 0.85 * w
+        rowcol[y] = a[y].mean(axis=0)
+    # UI rows are flat chrome or mostly near-black/near-white with
+    # small icons/text on them (avatar row breaks a pure flat run)
+    ui_row = ((lum_px < 70).mean(axis=1) > 0.80) | \
+             ((lum_px > 232).mean(axis=1) > 0.80)
+    top = 0
+    while top < 0.35 * h and ui_row[top]:
+        top += 1
+    bot = h
+    while bot > 0.65 * h and ui_row[bot - 1]:
+        bot -= 1
+    # require a real band (>=2.5% of height) with a sharp edge and
+    # UI-like luminance (near-black or near-white chrome/letterbox);
+    # a flat asphalt road at the bottom is photo, not UI (rodada 13
+    # first version stripped the road and broke the street cases)
+    def _ui_lum(rows):
+        lum = rowcol[rows].mean()
+        return lum < 70 or lum > 232
+    def _jump(y0, y1):
+        return np.abs(rowcol[y0:y0 + 5].mean(axis=0)
+                      - rowcol[y1 - 5:y1].mean(axis=0)).max()
+    # rodada 15: a dark floor gradient is near-black at the
+    # bottom edge too (controle-foto lost 160px of floor as
+    # "UI"); real chrome is flat -- measured flat-row fraction
+    # 0.97-1.00 on screenshots vs 0.57 on the floor
+    if top < 0.025 * h or _jump(top, top) < 28 \
+            or not _ui_lum(slice(0, top)) or flat[:top].mean() < 0.75:
+        top = 0
+    if h - bot < 0.025 * h or _jump(bot, bot) < 28 \
+            or not _ui_lum(slice(bot, h)) or flat[bot:].mean() < 0.75:
+        bot = h
+    if bot - top < 0.4 * h:
+        return 0, h
+    return top, bot
+
+
+def _mask_stats(mask):
+    a = np.asarray(mask) > 128
+    cover = float(a.mean())
+    ys, xs = np.where(a)
+    if len(xs) < 20:
+        return cover, 0.0, 0.0, 1.0, 0
+    h, w = a.shape
+    bw, bh = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
+    bbox_frac = bw * bh / a.size
+    fill = cover / bbox_frac if bbox_frac else 0.0
+    cx = (xs.min() + xs.max()) / 2 / w
+    cy = (ys.min() + ys.max()) / 2 / h
+    dist = ((cx - 0.5) ** 2 + (cy - 0.54) ** 2) ** 0.5
+    edge = sum((xs.min() <= 2, xs.max() >= w - 3, ys.min() <= 2))
+    return cover, bbox_frac, fill, dist, edge
+
+
+def _second_ratio(mask):
+    a = np.asarray(mask) > 128
+    if a.mean() < 0.004:
+        return 0.0
+    small = np.asarray(Image.fromarray((a * 255).astype("uint8"))
+                       .resize((220, max(1, int(220 * a.shape[0] / a.shape[1]))),
+                               Image.Resampling.NEAREST)) > 128
+    h, w = small.shape
+    seen = np.zeros_like(small)
+    sizes = []
+    for sy in range(h):
+        for sx in range(w):
+            if seen[sy, sx] or not small[sy, sx]:
+                continue
+            stack, n = [(sx, sy)], 0
+            seen[sy, sx] = True
+            while stack:
+                x, y = stack.pop(); n += 1
+                for nx, ny in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+                    if 0 <= nx < w and 0 <= ny < h and not seen[ny,nx] and small[ny,nx]:
+                        seen[ny,nx] = True; stack.append((nx,ny))
+            sizes.append(n)
+    sizes.sort(reverse=True)
+    return sizes[1] / sum(sizes) if len(sizes) > 1 else 0.0
+
+
+def _mask_score(mask, crop_box=None, frame=None):
+    """How much a mask looks like one centred subject (rodada 13).
+    Used only to choose between full-frame and centre-crop masks
+    when the full-frame one looks unreliable; a clean mask never
+    goes through this."""
+    cover, bbox_frac, fill, dist, edge = _mask_stats(mask)
+    if cover < 0.004 or cover > 0.75:
+        return -9.0
+    # a big detached second blob is scenery merged into the mask
+    # (building block above a helicopter fills the box nicely and
+    # would otherwise out-score the clean sparse subject)
+    score = (0.55 * min(fill, 0.85) - 2.0 * dist
+             - 1.1 * max(0.0, bbox_frac - 0.36) - 0.35 * edge
+             - 0.9 * _second_ratio(mask))
+    if crop_box and frame:
+        # subject cut by the crop border = possible amputation
+        bb = _bbox(mask)
+        if bb:
+            x0, y0, x1, y1 = crop_box
+            W, H = frame
+            touch = sum((bb[0] <= x0 + 3 and x0 > 3,
+                         bb[2] >= x1 - 3 and x1 < W - 3,
+                         bb[1] <= y0 + 3 and y0 > 3,
+                         bb[3] >= y1 - 3 and y1 < H - 3))
+            score -= 0.85 * touch
+    return score
+
+
+def _unreliable(mask):
+    """Full-frame mask probably swallowed the scene (rodada 13):
+    sprawling box with a big detached scenery blob (room rug+frame,
+    street buildings), off-centre dense sprawl, or plastered on
+    the frame edges. A large clean subject filling the frame
+    (moto/humano profile: big sparse box, one component, centred)
+    must NOT trigger -- centre-cropping it amputates it."""
+    cover, bbox_frac, fill, dist, edge = _mask_stats(mask)
+    if cover < 0.01:
+        return False
+    second = None
+    def _second():
+        nonlocal second
+        if second is None:
+            second = _second_ratio(mask)
+        return second
+    if bbox_frac > 0.34 and fill < 0.55 and (_second() > 0.12 or dist > 0.14):
+        return True
+    # dense but sprawling and off-centre: subject merged with
+    # scenery into one component (bicycle + buildings). Rodada 15:
+    # navio/controle pequeno-em-fundo sat at bbox 0.338-0.339 and
+    # missed the 0.34 gate by a hair (dense fill 0.90+, dist 0.18;
+    # clean dense normals sofa/casa sit at dist ~0.05)
+    if cover > 0.20 and bbox_frac > 0.32 and dist > 0.16:
+        return True
+    # sparse ghosty mask in a compact box (moto + faint buildings)
+    if fill < 0.30 and 0.10 < bbox_frac < 0.34 and cover > 0.02:
+        return True
+    if cover > 0.12 and bbox_frac > 0.28 and _second() > 0.18:
+        return True
+    # edge-plastered masks go through the existing isnet opinion
+    # below, not the centre crop: a subject cropped by the frame
+    # edge (moto-corte) is plastered too and centre-cropping it
+    # only amputates more
+    return False
+
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     img = Image.open(src).convert("RGB")
     if max(img.size) > MAX_SIZE:
         img.thumbnail((MAX_SIZE, MAX_SIZE), Image.Resampling.LANCZOS)
-    mask = _mask(img, "u2netp", 320,
+    # screenshot UI / letterbox bands: segment only the photo
+    # region, paste the mask back into the full frame (rodada 13)
+    _top, _bot = _ui_bands(img)
+    if _top or _bot < img.height:
+        print(f"ui bands stripped: top={_top} bottom={img.height - _bot}")
+    photo = img.crop((0, _top, img.width, _bot))
+    mask = _mask(photo, "u2netp", 320,
                  (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
-    cover = float((np.asarray(mask) > 128).mean())
-    if not LIGHT and 0.02 < cover < 0.10:
+    if _top or _bot < img.height:
+        _full = Image.new("L", img.size, 0)
+        _full.paste(mask, (0, _top))
+        mask = _full
+    cover = _cover(mask)
+    # centre-crop second opinion (rodada 13): when the full-frame
+    # mask swallowed the scene (flat-style buildings/rug in the
+    # same style as the subject), the subject the user framed is
+    # near the centre -- re-segmenting the central region drops
+    # most of the scene. u2netp first (fast); isnet on the crop
+    # only when the crop mask is still ghosty/sprawling. A clearly
+    # better centre mask also skips the full-frame isnet below.
+    centre_won = False
+    centre_clean = False
+    # a screenshot's subject is centred in the photo region with
+    # scene around it: always let the centre crop compete there
+    if _unreliable(mask) or _top or _bot < img.height:
+        W, H = photo.size
+        box = (int(W * 0.16), _top + int(H * 0.24),
+               int(W * 0.84), _top + int(H * 0.86))
+        crop = img.crop(box)
+        cand = Image.new("L", img.size, 0)
+        cand.paste(_mask(crop, "u2netp", 320,
+                         (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+                   (box[0], box[1]))
+        # cands: (name, mask, crop_box, bonus). Rodada 15, measured
+        # on the 7 new-category pequeno-em-fundo cases: centre u2
+        # kept a chunk of the buildings in 7/7 (wrong category),
+        # while isnet on a lower/tighter centre box (subject band
+        # .30-.82, buildings' tops cut off) was right in 7/7. The
+        # score alone prefers the u2 blob (denser = "better"), so
+        # isnet centre candidates get a bonus; screenshots keep
+        # the old behaviour (their centre prior already works).
+        _shot = bool(_top or _bot < img.height)
+        cands = [("centro-u2", cand, box, 0.0)]
+        _cc, _cb, _cf, _cd, _ce = _mask_stats(cand)
+        if _shot:
+            if _unreliable(cand) or _cf < 0.38 \
+                    or _second_ratio(cand) > 0.12 \
+                    or _mask_score(cand, box, img.size) < 0.12:
+                cand2 = Image.new("L", img.size, 0)
+                cand2.paste(_mask(crop, "isnet-general-use", 1024,
+                                  (0.5, 0.5, 0.5), (1.0, 1.0, 1.0)),
+                            (box[0], box[1]))
+                cands.append(("centro-isnet", cand2, box, 0.0))
+        else:
+            bbox2 = (int(W * 0.20), _top + int(H * 0.30),
+                     int(W * 0.80), _top + int(H * 0.82))
+            cand2 = Image.new("L", img.size, 0)
+            cand2.paste(_mask(img.crop(bbox2), "isnet-general-use",
+                              1024, (0.5, 0.5, 0.5), (1.0, 1.0, 1.0)),
+                        (bbox2[0], bbox2[1]))
+            cands.append(("centro-baixo-isnet", cand2, bbox2, 0.18))
+            if _mask_score(cand2, bbox2, img.size) < -0.25:
+                cand3 = Image.new("L", img.size, 0)
+                cand3.paste(_mask(crop, "isnet-general-use", 1024,
+                                  (0.5, 0.5, 0.5), (1.0, 1.0, 1.0)),
+                            (box[0], box[1]))
+                cands.append(("centro-isnet", cand3, box, 0.18))
+        base_score = _mask_score(mask)
+        _scored = []
+        _u2_name, _u2_cand, _u2_box, _ = cands[0]
+        _u2_score = _mask_score(_u2_cand, _u2_box, img.size)
+        _u2_cover = _cover(_u2_cand)
+        for _name, _cand, _box, _bonus in cands:
+            # bonus only when isnet actually dropped scene (cover
+            # well below u2) or u2 was already poor: dif-tenis
+            # regressed when the bonus overrode a good u2 mask of
+            # the same cover (0.030 vs isnet 0.031, u2 score 0.24)
+            if _bonus and not (_cover(_cand) < 0.85 * _u2_cover
+                               or _u2_score < 0.05):
+                _bonus = 0.0
+            _sc = _mask_score(_cand, _box, img.size) + _bonus
+            print(f"centre rescue {_name}: score {_sc:.2f} "
+                  f"vs full {base_score:.2f} cover {_cover(_cand):.3f}")
+            _scored.append((_sc, _cand))
+        # tall dense centre mask = subject merged with scenery
+        # above it (train + buildings behind): a tighter centre
+        # crop cuts the scenery off at the subject's own band
+        _bsc, _bcand = max(_scored, key=lambda t: t[0])
+        _bb2 = _bbox(_bcand)
+        _bc, _bbf, _bf, _bd, _be = _mask_stats(_bcand)
+        if _bb2 and (_bb2[3] - _bb2[1]) > 0.38 * img.height and _bf > 0.55:
+            W, H = photo.size
+            tbox = (int(W * 0.22), _top + int(H * 0.34),
+                    int(W * 0.78), _top + int(H * 0.82))
+            tcrop = img.crop(tbox)
+            for _name, _model, _size, _mean, _std in (
+                    ("centro-apertado-u2", "u2netp", 320,
+                     (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+                    ("centro-apertado-isnet", "isnet-general-use", 1024,
+                     (0.5, 0.5, 0.5), (1.0, 1.0, 1.0))):
+                _cand = Image.new("L", img.size, 0)
+                _cand.paste(_mask(tcrop, _model, _size, _mean, _std),
+                            (tbox[0], tbox[1]))
+                _sc = _mask_score(_cand, tbox, img.size) \
+                    + (0.18 if "isnet" in _name and not _shot else 0.0)
+                print(f"centre rescue {_name}: score {_sc:.2f} "
+                      f"vs full {base_score:.2f} cover {_cover(_cand):.3f}")
+                _scored.append((_sc, _cand))
+                if _sc > _bsc + 0.10:
+                    break  # tight u2 already clean, skip isnet
+        _sc, _cand = max(_scored, key=lambda t: t[0])
+        # screenshot: centre prior is strong, accept a near-tie.
+        # Rodada 15: a centre mask covering <30% of the full mask
+        # is a small subject rescued from a scene blob (drone
+        # 0.022 vs 0.318) -- its score cannot beat the dense blob
+        # by the old 0.16 margin, so accept a near-tie there too
+        _margin = -0.05 if (_shot or _cover(_cand) < 0.30 * cover) \
+            else 0.16
+        if _sc > base_score + _margin:
+            mask, cover = _cand, _cover(_cand)
+            centre_won = True
+        # only a clean centre mask (single subject, no scenery
+        # blob) skips the full-frame isnet opinion below; an
+        # imperfect centre mask still gets compared against it
+        _mc, _mb, _mf, _md, _me = _mask_stats(mask)
+        _bb = _bbox(mask)
+        _bh_frac = (_bb[3] - _bb[1]) / img.height if _bb else 1.0
+        # a tall dense centre mask may be subject+building merged
+        # into one component (helicopter under a building block):
+        # not clean, let the full-frame isnet opinion compete
+        centre_clean = centre_won and not _unreliable(mask) \
+            and _second_ratio(mask) < 0.18 \
+            and not (_bh_frac > 0.34 and _mf > 0.55)
+        # remaining passes below work on the photo region coords;
+        # the zoom/inset logic uses img-sized mask, already pasted
+    sparse = 0.02 < cover < 0.10
+    implausible = cover < 0.08 or cover > 0.92
+    suspicious = _suspicious(mask) or (centre_won and not centre_clean)
+    isnet_ran = (sparse or implausible or suspicious) and not centre_clean
+    if isnet_ran:
         # sparse subject (front plane wings, rocket, thin animal):
-        # u2netp often amputates pale/thin parts; isnet keeps them.
-        # Only these hard cases pay the heavier model.
-        mask2 = _mask(img, "isnet-general-use", 1024,
+        # u2netp amputates pale/thin parts, isnet keeps them.
+        # suspicious mask (rodada 9): background swallowed (rug,
+        # skyline, UI); isnet usually drops it. One isnet run max:
+        # the old code ran it twice when cover stayed <0.08.
+        mask2 = _mask(photo, "isnet-general-use", 1024,
                       (0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
-        cover2 = float((np.asarray(mask2) > 128).mean())
-        if 0.03 < cover2 < 0.60:
-            print(f"sparse subject: isnet cover {cover:.3f} -> {cover2:.3f}")
+        if _top or _bot < img.height:
+            _full = Image.new("L", img.size, 0)
+            _full.paste(mask2, (0, _top))
+            mask2 = _full
+        cover2 = _cover(mask2)
+        if sparse or implausible:
+            # cap growth: isnet cover 5x the u2netp cover is skyline
+            # swallowed, not pale parts rescued (moto na rua)
+            accept = 0.012 < cover2 < 0.60 and cover2 < 3 * cover + 0.02
+            why = "sparse/implausible"
+        else:
+            # only trust isnet when it is much tighter (clutter
+            # dropped); similar cover = same subject, keep u2netp
+            accept = 0.012 < cover2 < 0.55 and cover2 < 0.72 * cover
+            why = "suspicious"
+        print(f"isnet second opinion ({why}): cover {cover:.3f} -> "
+              f"{cover2:.3f} accept={accept}")
+        if accept:
             mask, cover = mask2, cover2
-    if not LIGHT and (cover < 0.08 or cover > 0.92):
-        print(f"u2netp mask implausible (cover={cover:.3f}), isnet fallback")
-        mask = _mask(img, "isnet-general-use", 1024,
-                     (0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
-        cover = float((np.asarray(mask) > 128).mean())
     # small subject in a busy scene: crop-zoom second pass. The first
     # mask only has to roughly locate the subject; re-segmenting the
     # crop at full resolution separates it from the background clutter
     # that poisoned classification (rodada 4).
     bb = _bbox(mask)
-    if bb:
+    if bb and not centre_won and not (_top or _bot < img.height):
         bw, bh = bb[2] - bb[0], bb[3] - bb[1]
         area_frac = bw * bh / float(img.width * img.height)
         if area_frac < 0.34 and cover < 0.55:
@@ -178,36 +590,80 @@ def main():
             cmask = _mask(crop, "u2netp", 320,
                           (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
             ccover = float((np.asarray(cmask) > 128).mean())
-            if not LIGHT and (ccover < 0.10 or ccover > 0.92):
+            # rodada 12: skipping this second isnet when the
+            # full-frame opinion already ran was tested and REVERTED
+            # (identification 51/51 -> 48/51: sofa/cavalo/caminhao
+            # pequeno-em-fundo need the crop isnet rescue). The
+            # session cache above is what makes it cheaper now.
+            if ccover < 0.10 or ccover > 0.92:
                 cmask = _mask(crop, "isnet-general-use", 1024,
                               (0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
                 ccover = float((np.asarray(cmask) > 128).mean())
             if 0.02 < ccover < 0.92:
                 full = Image.new("L", img.size, 0)
                 full.paste(cmask, (box[0], box[1]))
-                new_cover = float((np.asarray(full) > 128).mean())
+                new_cover = _cover(full)
+                nbb = _bbox(full)
                 # accept the zoom mask when it is tighter than the
-                # first pass (less background swallowed)
-                if new_cover < cover * 1.15:
+                # first pass (less background swallowed) but reject
+                # amputations (rodada 9: zoom collapsed a truck from
+                # cover 0.059 to 0.013, cab+box gone, and shrank a
+                # helicopter box to 76% width, rotor+tail gone)
+                keep_box = nbb and (nbb[2] - nbb[0] >= 0.70 * bw
+                                    and nbb[3] - nbb[1] >= 0.70 * bh)
+                if cover * 0.45 < new_cover < max(cover * 1.15,
+                                                  cover + 0.02) and keep_box:
                     print(f"zoom recorte: cover {cover:.3f} -> {new_cover:.3f}")
                     mask, cover = full, new_cover
+                else:
+                    print(f"zoom rejected (amputation?): cover {cover:.3f} "
+                          f"-> {new_cover:.3f}")
     # photo-in-photo / screenshot border: mask is a filled rectangle
     # (the inset picture), not the subject. Re-segment inside it.
     bb = _bbox(mask)
-    if bb:
+    if bb and not centre_won:
         bw, bh = bb[2] - bb[0], bb[3] - bb[1]
         fill = float((np.asarray(mask)[bb[1]:bb[3], bb[0]:bb[2]] > 128).mean())
-        if fill > 0.92 and bw * bh > 0.10 * img.width * img.height:
+        bbox_frac = bw * bh / float(img.width * img.height)
+        # rodada 9: the inset rectangle is not always filled >0.92
+        # (bicycle photo-in-photo: fill 0.69, clutter attached).
+        # Re-segment inside a dense-ish box and accept only when
+        # the inner subject is far smaller than the rectangle and
+        # floats with margin on >=3 sides (a real solid object
+        # re-segments to itself, touching the crop edges)
+        if (fill > 0.92 and bbox_frac > 0.10) or \
+                (fill > 0.62 and 0.25 < bbox_frac < 0.50 and cover > 0.15):
             crop = img.crop(bb)
             cmask = _mask(crop, "u2netp", 320,
                           (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
-            ccover = float((np.asarray(cmask) > 128).mean())
-            if 0.08 < ccover < 0.80:
-                full = Image.new("L", img.size, 0)
-                full.paste(cmask, (bb[0], bb[1]))
-                print(f"inset re-segment: fill {fill:.2f} cover {cover:.3f} -> {float((np.asarray(full) > 128).mean()):.3f}")
+            ccover = _cover(cmask)
+            cbb = _bbox(cmask)
+            full = Image.new("L", img.size, 0)
+            full.paste(cmask, (bb[0], bb[1]))
+            new_cover = _cover(full)
+            margins = 0
+            if cbb:
+                margins = sum((cbb[0] > 0.05 * bw, cbb[1] > 0.05 * bh,
+                               bw - cbb[2] > 0.05 * bw,
+                               bh - cbb[3] > 0.05 * bh))
+            old_rule = fill > 0.92 and 0.08 < ccover < 0.80
+            inset_rule = (0.06 < ccover < 0.55 and margins >= 3
+                          and new_cover < 0.30 * cover)
+            # rodada 15: a solid building/gamepad re-segments to
+            # its windows/buttons only -- a sparse ghost floating
+            # with margins (inner fill 0.22) that the inset rule
+            # mistook for a photo-in-photo subject (bicicleta
+            # inset inner fill measured 0.53)
+            _inner_fill = 0.0
+            if cbb:
+                _ia = (cbb[2] - cbb[0]) * (cbb[3] - cbb[1])
+                _inner_fill = ccover * bw * bh / max(_ia, 1)
+            if _inner_fill < 0.28 and margins >= 3:
+                old_rule = inset_rule = False
+            if old_rule or inset_rule:
+                print(f"inset re-segment: fill {fill:.2f} cover {cover:.3f} -> {new_cover:.3f}")
                 mask = full
-                cover = float((np.asarray(mask) > 128).mean())
+                cover = new_cover
     mask = _rescue_thin_lines(img, mask)
     cover = float((np.asarray(mask) > 128).mean())
     # kill the faint halo (alpha < 40) that inflates the subject box
@@ -217,7 +673,9 @@ def main():
     mask = Image.fromarray(arr.astype("uint8"), "L")
     out = img.convert("RGBA")
     out.putalpha(mask)
-    out.save(dst)
+    # intermediate file (analysis + shirt decal): fast PNG encode,
+    # ~0.3s saved per request at 720-1024px (rodada 12)
+    out.save(dst, compress_level=1)
     print("RECORTE_OK", dst, out.size, f"cover={cover:.3f}")
 
 

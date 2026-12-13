@@ -17,11 +17,12 @@ import math
 import os
 
 import bpy
-
-# Modo leve do MCP/Render (ver texturas.py): bevel de 1 segmento,
-# sem weighted-normal e teto de segmentos nas curvas.
-LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 from mathutils import Euler, Matrix, Quaternion, Vector
+
+# Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
+# (512MB). O bot do Discord usa ~/workspace/tools/ sem esta variavel
+# e continua com qualidade total.
+LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 
 _pending = []  # objects with modifiers waiting for one depsgraph pass
 
@@ -69,11 +70,15 @@ def finish(o, material=None, angle=42):
         o.data.set_sharp_from_angle(angle=math.radians(angle))
     except Exception:
         pass
-    if not LIGHT:
-        mod = o.modifiers.new("wn", "WEIGHTED_NORMAL")
-        mod.keep_sharp = True
-        if o not in _pending:
-            _pending.append(o)
+    if LIGHT:  # sem weighted-normal no modo leve
+        if material is not None and material.name not in [
+                m.name for m in o.data.materials if m]:
+            o.data.materials.append(material)
+        return o
+    mod = o.modifiers.new("wn", "WEIGHTED_NORMAL")
+    mod.keep_sharp = True
+    if o not in _pending:
+        _pending.append(o)
     if material is not None and material.name not in [
             m.name for m in o.data.materials if m]:
         o.data.materials.append(material)

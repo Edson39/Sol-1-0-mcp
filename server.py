@@ -72,6 +72,13 @@ CATEGORIAS = {
     "helicoptero": "helicoptero",
     "foguete": "foguete",
     "tenis": "tenis/sapato",
+    "drone": "drone (quadricoptero com camera)",
+    "navio": "navio cargueiro (conteineres)",
+    "mesa": "mesa (retangular ou redonda)",
+    "luminaria": "luminaria (mesa ou chao)",
+    "predio": "predio (grade de janelas)",
+    "controle": "controle de videogame (gamepad)",
+    "celular": "celular/smartphone",
 }
 
 # palavras-chave (sem acento) -> categoria, para pedido so por texto
@@ -79,16 +86,24 @@ PALAVRAS = [
     ("helicoptero", ["helicoptero"]), ("foguete", ["foguete", "nave espacial"]),
     ("caminhao", ["caminhao", "onibus", "carreta"]),
     ("trem", ["trem", "metro", "locomotiva"]),
-    ("moto", ["moto", "motocicleta", "titan", "cg "]),
+    ("drone", ["drone", "quadricoptero"]),
+    ("navio", ["navio", "cargueiro", "conteineiro"]),
+    ("celular", ["celular", "smartphone", "iphone", "telefone"]),
+    ("controle", ["controle", "gamepad", "joystick"]),
+    ("luminaria", ["luminaria", "abajur", "lampada"]),
+    ("mesa", ["mesa", "escrivaninha"]),
+    ("predio", ["predio", "edificio"]),
+    ("moto", ["moto", "motocicleta", "titan", "cg ", "scooter",
+              "esportiva", "trail", "cross"]),
     ("bicicleta", ["bicicleta", "bike"]),
     ("carro", ["carro", "picape", "pickup", "suv", "hatch", "sedan", "seda "]),
     ("aviao", ["aviao", "caca", "jato"]),
-    ("barco", ["barco", "veleiro", "lancha", "navio"]),
+    ("barco", ["barco", "veleiro", "lancha"]),
     ("dinossauro", ["dinossauro", "t-rex", "trex", "dino"]),
     ("robo", ["robo", "android"]),
     ("guitarra", ["guitarra", "violao"]),
     ("cadeira", ["cadeira"]), ("sofa", ["sofa"]),
-    ("casa", ["casa", "sobrado", "predio"]),
+    ("casa", ["casa", "sobrado"]),
     ("arvore", ["arvore", "pinheiro", "palmeira"]),
     ("tenis", ["tenis", "sapato", "chuteira", "bota"]),
     ("animal", ["cachorro", "cao", "gato", "passaro", "ave", "peixe",
@@ -98,7 +113,8 @@ PALAVRAS = [
 ]
 SUBTIPOS_TEXTO = ["picape", "esportivo", "suv", "hatch", "onibus", "caca",
                   "lancha", "veleiro", "sobrado", "ave", "peixe", "cavalo",
-                  "felino", "cao"]
+                  "felino", "cao", "scooter", "trail", "cross", "naked",
+                  "custom", "violao", "eletrica", "redonda", "chao"]
 CORES_TEXTO = {
     "vermelho": (0.75, 0.05, 0.05), "vermelha": (0.75, 0.05, 0.05),
     "azul": (0.05, 0.15, 0.75), "verde": (0.08, 0.5, 0.15),
@@ -139,7 +155,10 @@ def cores_de_texto(descricao, categoria):
                               else "felino" if "gato" in txt else "cao")
     cores = {
         "tipo": categoria, "confianca": 1.0, "material": "plastico",
-        "aspect": 1.4,
+        "aspect": {"celular": 0.45, "predio": 0.6, "luminaria": 0.65,
+                   "guitarra": 0.4, "foguete": 0.42, "mesa": 1.45,
+                   "drone": 1.8, "navio": 1.9, "controle": 1.55,
+                   "carro": 2.35, "moto": 1.62}.get(categoria, 1.4),
         "principal": _lin(principal), "secundaria": _lin(secundaria),
         "detalhe": _lin(detalhe), "extra": _lin((0.15, 0.15, 0.16)),
         "escura": _lin((0.05, 0.05, 0.05)),
@@ -405,7 +424,7 @@ TOOLS = [
         "description": (
             "Gera um modelo 3D (.glb) + imagem de previa a partir de uma "
             "imagem (base64) e/ou descricao de texto. Com imagem, o Sol "
-            "identifica o que e (20 categorias: pessoa, carro, moto, "
+            "identifica o que e (27 categorias: pessoa, carro, moto, "
             "animal, aviao, barco, robo, casa, caminhao, trem, "
             "helicoptero, foguete, tenis etc.), analisa cores/proporcoes "
             "daquela foto e monta o modelo o mais fiel possivel. "
@@ -445,7 +464,7 @@ TOOLS = [
     },
     {
         "name": "listar_categorias",
-        "description": "Lista as 20 categorias que o gerador Sol 1.0 sabe "
+        "description": "Lista as 27 categorias que o gerador Sol 1.0 sabe "
                        "fazer, com subtipos.",
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -462,7 +481,7 @@ def call_tool(name, args, base_url):
     if name == "listar_categorias":
         linhas = [f"- {k}: {v}" for k, v in CATEGORIAS.items()]
         return {"content": [{"type": "text", "text":
-                "Categorias do Sol 1.0 (20):\n" + "\n".join(linhas)}]}
+                "Categorias do Sol 1.0 (27):\n" + "\n".join(linhas)}]}
     if name == "status":
         return {"content": [{"type": "text", "text": json.dumps({
             "servidor": "Sol 1.0 MCP (Alves Cloud)", "no_ar": True,
