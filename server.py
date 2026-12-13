@@ -79,6 +79,14 @@ CATEGORIAS = {
     "predio": "predio (grade de janelas)",
     "controle": "controle de videogame (gamepad)",
     "celular": "celular/smartphone",
+    "tv": "televisao ou monitor",
+    "notebook": "notebook/laptop",
+    "fone": "fone de ouvido (headphone)",
+    "geladeira": "geladeira (duplex, side by side)",
+    "teclado": "teclado (musical/piano ou de computador)",
+    "planta": "planta em vaso / flor",
+    "hamburguer": "hamburguer/lanche",
+    "castelo": "castelo medieval",
 }
 
 # palavras-chave (sem acento) -> categoria, para pedido so por texto
@@ -89,6 +97,14 @@ PALAVRAS = [
     ("drone", ["drone", "quadricoptero"]),
     ("navio", ["navio", "cargueiro", "conteineiro"]),
     ("celular", ["celular", "smartphone", "iphone", "telefone"]),
+    ("tv", ["televisao", "monitor", "tv"]),
+    ("notebook", ["notebook", "laptop", "macbook"]),
+    ("fone", ["fone", "headphone", "headset"]),
+    ("geladeira", ["geladeira", "refrigerador"]),
+    ("teclado", ["teclado", "piano"]),
+    ("planta", ["planta", "flor", "vaso"]),
+    ("hamburguer", ["hamburguer", "lanche", "burger"]),
+    ("castelo", ["castelo"]),
     ("controle", ["controle", "gamepad", "joystick"]),
     ("luminaria", ["luminaria", "abajur", "lampada"]),
     ("mesa", ["mesa", "escrivaninha"]),
@@ -111,7 +127,7 @@ PALAVRAS = [
     ("humano", ["pessoa", "homem", "mulher", "menino", "menina",
                 "personagem", "garoto", "garota", "crianca"]),
 ]
-SUBTIPOS_TEXTO = ["picape", "esportivo", "suv", "hatch", "onibus", "caca",
+SUBTIPOS_TEXTO = ["monitor", "side_by_side", "picape", "esportivo", "suv", "hatch", "onibus", "caca",
                   "lancha", "veleiro", "sobrado", "ave", "peixe", "cavalo",
                   "felino", "cao", "scooter", "trail", "cross", "naked",
                   "custom", "violao", "eletrica", "redonda", "chao"]
@@ -424,7 +440,7 @@ TOOLS = [
         "description": (
             "Gera um modelo 3D (.glb) + imagem de previa a partir de uma "
             "imagem (base64) e/ou descricao de texto. Com imagem, o Sol "
-            "identifica o que e (27 categorias: pessoa, carro, moto, "
+            "identifica o que e (35 categorias: pessoa, carro, moto, "
             "animal, aviao, barco, robo, casa, caminhao, trem, "
             "helicoptero, foguete, tenis etc.), analisa cores/proporcoes "
             "daquela foto e monta o modelo o mais fiel possivel. "
@@ -464,7 +480,7 @@ TOOLS = [
     },
     {
         "name": "listar_categorias",
-        "description": "Lista as 27 categorias que o gerador Sol 1.0 sabe "
+        "description": "Lista as 35 categorias que o gerador Sol 1.0 sabe "
                        "fazer, com subtipos.",
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -481,7 +497,7 @@ def call_tool(name, args, base_url):
     if name == "listar_categorias":
         linhas = [f"- {k}: {v}" for k, v in CATEGORIAS.items()]
         return {"content": [{"type": "text", "text":
-                "Categorias do Sol 1.0 (27):\n" + "\n".join(linhas)}]}
+                "Categorias do Sol 1.0 (35):\n" + "\n".join(linhas)}]}
     if name == "status":
         return {"content": [{"type": "text", "text": json.dumps({
             "servidor": "Sol 1.0 MCP (Alves Cloud)", "no_ar": True,

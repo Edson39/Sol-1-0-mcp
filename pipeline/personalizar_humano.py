@@ -591,6 +591,81 @@ for _sy in (1, -1):
                                            else max(0.56, _sleeve_z - 0.02))),
                 (0.062, 0.062, 0.045), MATS["sleeve"])
 
+# --- rodada 17 fine clothing detail: belt, seams, pocket, shoes ---
+_vestido = COLORS.get("vestido") or COLORS.get("subtipo") == "vestido"
+# collar ribbing: second smaller ring inside the collar
+_ptorus("GolaCostura", (0.01, 0, zmin + H * 0.846), 0.068, 0.009,
+        MATS["stitch"], major_seg=24, minor_seg=6)
+# shoulder seams + shirt side seams
+_torso_y = max((abs(v.y) for v in verts
+                if 0.60 < (v.z - zmin) / H < 0.80 and abs(v.y) < 0.22),
+               default=0.17)
+for _sy in (1, -1):
+    _box("CosturaOmbro", (0.0, _sy * _torso_y * 0.82, zmin + H * 0.812),
+         (0.055, 0.008, 0.010), MATS["stitch"],
+         rot=(_sy * _math.radians(18), 0, 0))
+    # (side seam removed: torso width varies with z, the straight
+    # stitch box floated beside the body like a string in preview)
+if not _vestido:
+    # chest pocket when the shirt has no print competing with it
+    if not COLORS.get("has_print"):
+        _box("BolsoPeito", (_chest_x - 0.002, -0.072, zmin + H * 0.745),
+             (0.010, 0.036, 0.046), MATS["shirt"])
+        _box("CosturaBolsoPeito", (_chest_x + 0.006, -0.072,
+                                   zmin + H * 0.788),
+             (0.005, 0.038, 0.006), MATS["stitch"])
+    # belt + buckle + loops over the waistband
+    _cinto = _ptorus("Cinto", (0, 0, zmin + H * 0.542), 0.152, 0.019,
+                     MATS["dark"], major_seg=32, minor_seg=8)
+    scale_about(_cinto, (0, 0, zmin + H * 0.542), (0.84, 1.06, 1.0))
+    _box("FivelaCinto", (_hip_x + 0.018, 0, zmin + H * 0.542),
+         (0.010, 0.038, 0.030), MATS["white"])
+    for _ly in (-0.11, -0.055, 0.055, 0.11):
+        _box("PassanteCinto", (_hip_x - 0.018, _ly, zmin + H * 0.542),
+             (0.018, 0.012, 0.034), MATS["jeans"])
+    # fly stitch + knee crease + ankle cuffs
+    _box("CosturaBraguilha", (_hip_x + 0.004, 0, zmin + H * 0.495),
+         (0.005, 0.006, H * 0.035), MATS["stitch"])
+    if not COLORS.get("shorts"):
+        for _sy in (1, -1):
+            _box("VincoJoelho", (_hip_x - 0.075, _sy * 0.085,
+                                 zmin + H * 0.27),
+                 (0.005, 0.045, 0.006), MATS["jeans"])
+            _barra_calca = _ptorus(
+                "BarraCalca", (-0.01, _sy * 0.085, zmin + H * 0.075),
+                0.056, 0.013, MATS["jeans"], major_seg=20, minor_seg=6)
+            scale_about(_barra_calca, (-0.01, _sy * 0.085,
+                                       zmin + H * 0.075), (0.82, 1.0, 1.0))
+# shoe side stripe, lace eyelets, heel tab (feet clusters, lateral Y)
+for _sy in (1, -1):
+    _foot = [v for v in _feet if v.y * _sy > 0.02]
+    if not _foot:
+        continue
+    _fx0, _fx1 = min(v.x for v in _foot), max(v.x for v in _foot)
+    _fy = sum(v.y for v in _foot) / len(_foot)
+    _box("FaixaTenis", ((_fx0 + _fx1) / 2, _fy + _sy * 0.056,
+                        zmin + H * 0.030),
+         ((_fx1 - _fx0) / 2 - 0.01, 0.006, 0.014),
+         MATS["print"] if COLORS.get("has_print") else MATS["dark"])
+    for _i in range(3):
+        _psphere("IlhosTenis", (_fx1 - 0.055 - _i * 0.028, _fy + 0.032,
+                                zmin + H * 0.050),
+                 (0.007, 0.007, 0.005), MATS["dark"], segments=10, rings=6)
+        _psphere("IlhosTenis", (_fx1 - 0.055 - _i * 0.028, _fy - 0.032,
+                                zmin + H * 0.050),
+                 (0.007, 0.007, 0.005), MATS["dark"], segments=10, rings=6)
+    _box("PuxadorCalcanhar", (_fx0 - 0.004, _fy, zmin + H * 0.055),
+         (0.008, 0.016, 0.028), MATS["dark"])
+# hair strand grooves over the crown (darker shade lines)
+if not COLORS.get("hat"):
+    for _i in range(5):
+        _a = (_i / 4 - 0.5) * 1.5
+        _box("FioCabelo", (_hcx + _math.sin(_a) * _head_r * 0.55,
+                           _math.cos(_a) * _head_r * 0.35,
+                           _hair_top_z + _head_r * 0.52),
+             (_head_r * 0.55, 0.008, 0.010), MATS["dark"],
+             rot=(0, _math.radians(-18), _a * 0.6))
+
 # merge detail objects by material (curls, spikes, folds...) so the
 # .glb stays small; body mesh and photo decal stay untouched
 def _join_details():
@@ -611,7 +686,7 @@ def _join_details():
         bpy.context.view_layer.objects.active = _objs[0]
         try:
             bpy.ops.object.join()
-            _objs[0].name = "Detalhes_" + _name
+            _objs[0].name = "Pessoa_" + _name  # rodada 20: nome legivel
         except Exception as _e:
             print("JOIN_ERRO", _name, _e)
     bpy.ops.object.select_all(action="DESELECT")
@@ -622,7 +697,8 @@ if os.environ.get("SOL_LIGHT_MODE") != "1":
 
 # Exporta antes da previa (Render free: ver montar_objeto.py)
 bpy.ops.object.select_all(action="SELECT")
-bpy.ops.export_scene.gltf(filepath=out, export_format="GLB")
+bpy.ops.export_scene.gltf(filepath=out, export_format="GLB",
+                          export_extras=True)
 print("GLB_EXPORTED", out, flush=True)
 
 if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
@@ -631,3 +707,4 @@ if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
     # puts the camera front-right of the character
     render_studio(preview, azimuth=68, elevation=0.16,
                   res_x=704, res_y=880, target_frac=0.5)
+

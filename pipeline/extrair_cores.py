@@ -7,8 +7,12 @@ Outputs JSON with:
 - tipo: "humano" | "carro" | "moto" | "cadeira" | "animal" | "aviao" |
   "barco" | "bicicleta" | "robo" | "dinossauro" | "casa" | "arvore" |
   "guitarra" | "objeto" | "caminhao" (subtipo onibus) | "trem" |
-  "helicoptero" | "foguete" | "sofa" | "tenis"
-  (animal subtipos: cao/felino/ave/peixe/cavalo)
+  "helicoptero" | "foguete" | "sofa" | "tenis" | "drone" | "navio" |
+  "mesa" | "luminaria" | "predio" | "controle" | "celular" |
+  "tv" (subtipo monitor) | "notebook" | "fone" |
+  "geladeira" (subtipo side_by_side) | "teclado" (subtipo piano) |
+  "planta" (subtipo flor) | "hamburguer" | "castelo"
+  (animal subtipos: cao/felino/ave/peixe/cavalo; guitarra: violao/eletrica)
   (simple shape/color heuristics on the alpha mask; person images keep
   the approved base-human customization path, everything else is built
   from scratch with Blender primitives — never a relief plate)
@@ -21,7 +25,6 @@ Outputs JSON with:
   component (the main subject) is analyzed
 """
 import json
-import os
 import statistics
 import sys
 from collections import Counter
@@ -453,6 +456,14 @@ def _features(img):
             in_cl = True
         elif not v:
             in_cl = False
+    # rodada 18: colour diversity (containers/buttons/icons are
+    # multicolour; a shaded car body is one hue) + dark/bright share
+    hues = set()
+    for s_ in all_s:
+        mx, mn = max(s_), min(s_)
+        if mx > 60 and (mx - mn) / mx > 0.35:
+            dom = max(range(3), key=lambda i: s_[i])
+            hues.add(dom * 2 + (s_[(dom + 1) % 3] > s_[(dom + 2) % 3]))
     return {
         "aspect": img.w / img.h,
         "skin_face": frac(face, is_skin),
@@ -480,6 +491,11 @@ def _features(img):
         "sole_light": sole_light, "w_top": w_top, "w_upper": w_upper,
         "w_lower": w_lower, "top_left": top_left, "top_right": top_right,
         "leg_cols": legs,
+        "hue_bins": len(hues),
+        "sat_frac": frac(all_s, lambda s: max(s) > 60
+                         and (max(s) - min(s)) / max(s) > 0.35),
+        "dark_frac": frac(all_s, dark),
+        "bright_frac": frac(all_s, bright),
     }
 
 
@@ -497,7 +513,10 @@ def classify_scored(img):
                           "foguete", "sofa", "tenis",
                           # rodada 14: categorias novas
                           "drone", "navio", "mesa", "luminaria",
-                          "predio", "controle", "celular")}
+                          "predio", "controle", "celular",
+                          # rodada 19: categorias novas
+                          "tv", "notebook", "fone", "geladeira",
+                          "teclado", "planta", "hamburguer", "castelo")}
     why = {t: [] for t in s}
 
     def add(t, pts, motivo):
@@ -876,10 +895,215 @@ def classify_scored(img):
     # mais largo; guitarra tem pescoco fino (neck baixo).
     # rodada 15: icones/sol na tela leem como pele (0.15)
     if a < 0.65 and f["overall"] > 0.80 and f["top_width"] > 0.72 \
-            and f["neck_width"] > 0.72 and f["bottom_density"] > 0.65 \
+            and f["neck_width"] > 0.72 and f["bottom_density"] > 0.58 \
             and f["win_trans"] <= 4 and f["symmetry"] > 0.80 \
             and f["skin_face"] < 0.20:
         add("celular", 13.0, "retangulo alto fino e solido, tela de ponta a ponta")
+    # ---- rodada 18: foto 3/4 sombreada (previa 3D em cena baguncada,
+    # sombra forte, print com UI colorida, luz ruim). O 3/4 encurta o
+    # aspecto (1.1-1.75, nao o perfil >2), adensa as bandas e mostra
+    # UMA roda so -- os gates de perfil chapado nao disparam e os
+    # pontos genericos de carro/humano venciam (12/45 no conjunto
+    # novo). Cada gate abaixo foi medido contra os 170 casos antigos
+    # + os 45 novos: zero falso positivo nos antigos (exceto navio,
+    # que tambem pega o controle-foto da rodada 15 -- la o gate de
+    # controle vale 15 e continua vencendo; e robo, que pega
+    # predio/celular 3/4 -- os gates deles valem 13 > 11 daqui).
+    # animal 3/4: pelagem no torso, patas separadas, sem janela/roda
+    if 0.95 < a < 1.45 and f["skin_torso"] > 0.55 \
+            and f["bottom_density"] < 0.25 and f["leg_cols"] >= 3 \
+            and f["win_trans"] <= 5:
+        add("animal", 12.0, "animal 3/4: pelagem, patas, sem rodas")
+    # robo 3/4 estreito e denso, frente escura, sem pele
+    if a < 0.55 and f["overall"] > 0.55 and f["symmetry"] > 0.80 \
+            and f["skin_face"] < 0.05 and f["window_dark"] > 0.60 \
+            and f["bottom_density"] > 0.35 and f["win_trans"] <= 4:
+        add("robo", 11.0, "robo 3/4 estreito e denso, sem pele")
+    # robo pequeno no canto: so a cabeca sobrevive ao recorte --
+    # bloco simetrico escuro e denso de ponta a ponta
+    if 0.80 < a < 1.10 and f["overall"] > 0.62 \
+            and f["symmetry"] > 0.85 and f["window_dark"] > 0.70 \
+            and f["top_density"] > 0.65 and f["skin_face"] < 0.05 \
+            and f["center_bottom"] > 0.80:
+        add("robo", 11.0, "cabeca de robo simetrica e escura")
+    # drone 3/4: rotores finos somem, sobra corpo+pernas vazado
+    if a > 1.15 and f["overall"] < 0.30 and f["top_density"] < 0.15 \
+            and f["bottom_density"] < 0.15 \
+            and 0.30 < f["mid_density"] < 0.60 \
+            and f["neck_width"] < 0.30:
+        add("drone", 12.0, "drone 3/4: corpo vazado, topo e base vazios")
+    # navio 3/4: casco solido na base + conteineres multicoloridos
+    if 1.15 < a < 1.60 and f["bottom_density"] > 0.38 \
+            and f["center_bottom"] > 0.65 and f["overall"] > 0.65 \
+            and f["hue_bins"] >= 4:
+        add("navio", 12.0, "navio 3/4: casco solido, conteineres coloridos")
+    # mesa 3/4: tampo denso em cima, meio e centro inferior vazios
+    if a > 1.25 and f["top_density"] > 0.60 \
+            and f["mid_density"] < 0.35 and f["center_bottom"] < 0.10 \
+            and f["bottom_density"] < 0.15:
+        add("mesa", 12.0, "mesa 3/4: tampo em cima, pernas vazadas")
+    # predio 3/4: bloco alto denso, grade de janelas, telhado estreito
+    if 0.40 < a < 0.70 and f["overall"] > 0.68 \
+            and f["win_trans"] >= 5 and f["symmetry"] > 0.80 \
+            and f["bottom_density"] > 0.60 and f["skin_face"] < 0.05:
+        add("predio", 12.0, "predio 3/4: bloco alto com grade de janelas")
+    # controle 3/4: corpo escuro denso, grips com centro vazio
+    if 1.15 < a < 1.60 and f["center_bottom"] < 0.08 \
+            and f["top_density"] > 0.65 and f["mid_density"] > 0.70 \
+            and f["window_dark"] > 0.70 and f["bottom_density"] < 0.35:
+        add("controle", 12.0, "controle 3/4: corpo escuro, grips, centro vazio")
+    # guitarra vertical 3/4: braco finissimo, corpo redondo embaixo
+    if a < 0.90 and f["neck_width"] < 0.16 \
+            and 0.35 < f["bottom_density"] < 0.55 \
+            and f["overall"] < 0.32 and f["top_density"] < 0.20 \
+            and f["bottom_width"] > 0.35:
+        add("guitarra", 12.0, "guitarra 3/4: braco fino, corpo embaixo")
+    # aviao 3/4: fuselagem densa no meio, centro inferior vazio
+    if 1.05 < a < 1.50 and f["center_bottom"] < 0.10 \
+            and f["bottom_density"] < 0.18 and f["mid_density"] > 0.60 \
+            and f["skin_torso"] < 0.05 and f["top_density"] > 0.35:
+        add("aviao", 12.0, "aviao 3/4: fuselagem no meio, base vazia")
+    # caminhao 3/4: bau alto e largo, uma roda dominante
+    if 1.15 < a < 1.60 and f["top_width"] > 0.60 \
+            and f["neck_width"] > 0.82 and f["mid_density"] > 0.88 \
+            and f["overall"] > 0.65 \
+            and max(f["wheel_l"], f["wheel_r"]) > 0.60 \
+            and f["bottom_density"] < 0.35:
+        add("caminhao", 12.0, "caminhao 3/4: bau alto sobre rodas")
+    # sofa 3/4/print: bloco largo denso, centro inferior cheio
+    if a > 1.45 and f["overall"] > 0.68 and f["top_density"] > 0.62 \
+            and f["window_dark"] < 0.22 and f["center_bottom"] > 0.55 \
+            and f["bottom_density"] < 0.45 and f["win_trans"] <= 6:
+        add("sofa", 12.0, "sofa 3/4: encosto e assento largos e densos")
+    # tenis 3/4: perfil longo, cadarco/listras = transicoes repetidas
+    if a > 1.45 and f["top_density"] < 0.55 \
+            and f["bottom_density"] < 0.30 \
+            and f["center_bottom"] > 0.45 and f["overall"] < 0.62 \
+            and f["neck_width"] < 0.75 and f["win_trans"] >= 10:
+        add("tenis", 12.0, "tenis 3/4: perfil longo com cadarco")
+    # foguete luz ruim: simetria cai pra 0.66 com sombra de um lado
+    if 0.45 < a < 0.85 and f["w_top"] < 0.22 \
+            and f["w_top"] < f["w_upper"] * 0.55 \
+            and f["symmetry"] > 0.60 and 0.32 < f["overall"] < 0.55 \
+            and f["bottom_density"] < 0.45 and f["green"] < 0.10 \
+            and f["headlight_pair"] > 0.08:
+        add("foguete", 12.0, "foguete sombreado: bico pontudo, base larga")
+    # barco 3/4: casco+vela assimetricos, tronco solido, sem janela
+    if a < 0.85 and f["overall"] > 0.58 and f["trunk"] > 0.85 \
+            and f["window_dark"] < 0.15 and f["bottom_density"] > 0.45 \
+            and f["green"] < 0.10 and f["symmetry"] < 0.62:
+        add("barco", 12.0, "barco 3/4: vela assimetrica, casco solido")
+    # bicicleta cortada na borda: quadro vazado, duas rodas, topo vazio
+    if 0.90 < a < 1.40 and f["overall"] < 0.42 \
+            and f["neck_width"] < 0.20 and f["top_density"] < 0.18 \
+            and f["wheel_l"] > 0.40 and f["wheel_r"] > 0.40 \
+            and f["mid_density"] < 0.55:
+        add("bicicleta", 12.0, "bicicleta cortada: quadro vazado, duas rodas")
+    # moto print/site 3/4: sem cabine, centro aberto, duas rodas
+    if 1.15 < a < 1.60 and f["top_density"] < 0.35 \
+            and f["mid_density"] > 0.70 and f["center_bottom"] < 0.32 \
+            and f["wheel_l"] > 0.40 and f["wheel_r"] > 0.40 \
+            and f["overall"] < 0.68 and f["neck_width"] < 0.80:
+        add("moto", 12.0, "moto 3/4/print: sem cabine, centro aberto")
+    # casa luz ruim: so o telhado sobrevive ao recorte
+    if 0.70 < a < 1.10 and f["top_density"] > 0.60 \
+            and f["mid_density"] < 0.40 and f["win_trans"] >= 14 \
+            and f["top_width"] > 0.65:
+        add("casa", 10.0, "telhado denso sobrevivente do recorte")
+    # dinossauro sombreado: verde some na sombra, cabeca alta de um
+    # lado, patas separadas, assimetrico
+    if 0.90 < a < 1.30 and f["symmetry"] < 0.40 \
+            and f["leg_cols"] >= 3 \
+            and abs(f["top_left"] - f["top_right"]) > 0.60 \
+            and f["bottom_density"] < 0.25 and f["skin_face"] < 0.05:
+        add("dinossauro", 10.0, "dinossauro sombreado: cabeca alta, patas")
+    # objeto 3/4 denso simetrico com detalhe repetido
+    if a < 0.85 and f["overall"] > 0.50 and f["symmetry"] > 0.70 \
+            and f["top_density"] < 0.55 and f["skin_face"] < 0.05 \
+            and f["win_trans"] >= 6 and f["wheel_l"] > 0.50 \
+            and f["wheel_r"] > 0.50:
+        add("objeto", 10.0, "objeto 3/4 denso e simetrico")
+    # ---- rodada 19: categorias novas (gates conservadores, varios
+    # sinais ao mesmo tempo; medidos contra os 215 casos existentes
+    # via features-all da rodada 18: zero falso positivo) ----
+    # tv/monitor: tela larga e escura ocupando topo+meio, base
+    # estreita de pescoco+pe oval embaixo. Controle tem base larga
+    # e cheia (grips); notebook tem base cheia e clara (teclado).
+    if 1.0 < a < 2.0 and f["top_density"] > 0.75 \
+            and f["mid_density"] > 0.75 and f["window_dark"] > 0.55 \
+            and f["bottom_density"] < 0.48 and f["bottom_width"] < 0.62 \
+            and f["symmetry"] > 0.80 and f["leg_cols"] <= 2 \
+            and f["skin_face"] < 0.05 and f["win_trans"] <= 8:
+        add("tv", 14.0, "tela larga escura, pescoco e pe estreito")
+    # notebook aberto: tela escura em cima mais estreita que a base,
+    # base cheia e clara com teclado embaixo. Controle escuro tem
+    # base escura (sole_light baixo) e centro inferior vazio.
+    if 0.85 < a < 1.7 and f["overall"] > 0.68 \
+            and f["bottom_density"] > 0.65 and f["center_bottom"] > 0.70 \
+            and f["window_dark"] > 0.45 and f["sole_light"] > 0.22 \
+            and f["top_width"] < 0.92 and f["bottom_width"] > 0.82 \
+            and f["symmetry"] > 0.80:
+        add("notebook", 16.0, "tela escura sobre base clara de teclado")
+    # fone: arco fino no topo, duas conchas nos lados embaixo,
+    # centro inferior totalmente vazado, simetrico. Controle tem
+    # topo denso (corpo); mesa tem tampo denso e meio vazio.
+    if 0.7 < a < 1.4 and f["center_bottom"] < 0.12 \
+            and f["leg_cols"] == 2 and 0.28 < f["bottom_density"] < 0.62 \
+            and f["top_density"] < 0.48 and f["overall"] < 0.52 \
+            and f["symmetry"] > 0.82 and f["mid_density"] < 0.50 \
+            and f["bottom_width"] > 0.70:
+        add("fone", 15.0, "arco fino, duas conchas, centro vazado")
+    # geladeira: bloco alto, claro e solido de ponta a ponta, sem
+    # grade de janelas nem tela escura. Celular tem tela escura/
+    # colorida (window_dark alto, bright baixo); predio tem grade.
+    if 0.34 < a < 0.78 and f["overall"] > 0.80 \
+            and f["bright_frac"] > 0.40 and f["window_dark"] < 0.14 \
+            and f["win_trans"] <= 5 and f["bottom_density"] > 0.65 \
+            and f["top_width"] > 0.80 and f["dark_frac"] < 0.20:
+        add("geladeira", 15.0, "bloco alto claro e solido, sem janelas")
+    # geladeira clara em fundo claro: o recorte come o corpo e so
+    # sobra o topo claro com display/imas (overall 0,25 medido;
+    # zero falso positivo nos 215 casos antigos)
+    if 0.4 < a < 0.8 and f["bright_frac"] > 0.55 \
+            and f["window_dark"] < 0.05 and f["win_trans"] == 0 \
+            and f["top_width"] > 0.80 and f["dark_frac"] < 0.05 \
+            and f["sat_frac"] < 0.10 and f["top_density"] > 0.35 \
+            and f["skin_face"] < 0.05:
+        add("geladeira", 12.0, "topo claro de geladeira sobrevivente do recorte")
+    # teclado/piano: corpo longo e denso no topo com fileira de
+    # teclas (transicoes repetidas + faixa clara), pe vazado
+    # embaixo. Mesa nao tem teclas; trem/caminhao tem meio solido.
+    if a > 1.25 and f["win_trans"] >= 14 and f["bright_frac"] > 0.12 \
+            and f["top_density"] > 0.70 and f["bottom_density"] < 0.42 \
+            and f["center_bottom"] < 0.45 and f["overall"] < 0.72 \
+            and f["neck_width"] > 0.80:
+        add("teclado", 14.0, "corpo longo com fileira de teclas, pe vazado")
+    # planta em vaso: folhagem verde esparsa no topo (topo estreito),
+    # vaso solido e largo no centro inferior. Arvore tem tronco
+    # fino e base vazada; dinossauro e alongado sem vaso.
+    if a < 1.25 and f["green"] > 0.30 and f["green_top"] > 0.45 \
+            and f["bottom_density"] > 0.26 and f["center_bottom"] > 0.60 \
+            and f["top_width"] < 0.55 and f["overall"] < 0.62 \
+            and f["trunk"] > 0.60:
+        add("planta", 14.0, "folhagem verde sobre vaso solido")
+    # hamburguer: cupula do pao estreita no topo, camadas saturadas
+    # (alface verde no meio), base cheia e simetrica. Sofa tem base
+    # vazada; navio tem topo esparso; animal tem patas/base vazada.
+    if 1.0 < a < 1.95 and f["overall"] > 0.66 \
+            and f["bottom_density"] > 0.55 and f["center_bottom"] > 0.70 \
+            and f["sat_frac"] > 0.50 and 0.03 < f["green"] < 0.32 \
+            and f["top_width"] < 0.68 and f["window_dark"] < 0.30 \
+            and f["symmetry"] > 0.80:
+        add("hamburguer", 14.0, "pao em cupula, camadas coloridas, base cheia")
+    # castelo: torres/telhados esparsos no topo, muralha densa no
+    # meio e na base, janelas repetidas, simetrico. Casa tem topo
+    # denso (telhado cheio); predio e mais alto e sem telhado conico.
+    if 0.72 < a < 1.4 and f["overall"] > 0.58 \
+            and f["bottom_density"] > 0.62 and f["mid_density"] > 0.70 \
+            and 0.20 < f["top_density"] < 0.60 and f["symmetry"] > 0.82 \
+            and f["win_trans"] >= 4 and f["hue_bins"] >= 3 \
+            and f["skin_face"] < 0.08 and f["green"] < 0.12:
+        add("castelo", 14.0, "torres no topo, muralha densa e simetrica")
     # objeto: dense blob that fits nothing else
     if f["overall"] > 0.55 and a < 1.15:
         add("objeto", 2.0, "forma densa sem traço de categoria")
@@ -1093,7 +1317,11 @@ def _subtype(tipo, m, det, fg, nx, ny):
         _legs=sum(1 for u,v in zip([False]+_lc,_lc) if v and not u)
         # cavalo first: head/neck mass high at one end + separated legs
         neck_hi=max(dens(0.0,0.30,0.72,1.0),dens(0.0,0.30,0.0,0.28))
-        if a>0.95 and neck_hi>0.30 and legs<0.30 and _legs>=3 \
+        # rodada 18: cao 3/4 tambem tem cabeca alta de um lado, mas
+        # o outro lado do topo e o corpo/rabo (0.36); cavalo tem o
+        # lado oposto quase vazio (0.02 medido)
+        neck_lo=min(dens(0.0,0.30,0.72,1.0),dens(0.0,0.30,0.0,0.28))
+        if a>0.95 and neck_hi>0.30 and neck_lo<0.18 and legs<0.30 and _legs>=3 \
                 and dens(0.30,0.60,0.30,0.70)>0.55:
             return "cavalo"
         if a>1.08 and legs<0.30 and max(tail_l,tail_r)>0.28 \
@@ -1124,6 +1352,11 @@ def _subtype(tipo, m, det, fg, nx, ny):
         # faixa baixa quase toda (0.97; violao max 0.73 medido)
         if det.get("captador_frac",0)>0.85: return "eletrica"
         if det.get("boca_frac",0)>0.30: return "violao"
+        # rodada 18: violao 3/4 diagonal -- a boca cai fora da
+        # janela central (boca_frac=0) e ele virava eletrica; o
+        # corpo de madeira quente separa limpo (0.53-0.86 medido
+        # vs <0.03 nas eletricas pintadas)
+        if det.get("corpo_madeira_frac",0)>0.35: return "violao"
         if det.get("boca_frac",1)<0.14 and det.get("captador_frac",0)>0.10:
             return "eletrica"
         return "violao"
@@ -1135,6 +1368,20 @@ def _subtype(tipo, m, det, fg, nx, ny):
         return "chao" if a<0.55 else "mesa"
     if tipo=="celular":
         return "celular"
+    # rodada 19: subtipos das categorias novas (conservadores;
+    # o padrao e a forma classica do builder)
+    if tipo=="tv":
+        # monitor: tela menos larga (4:3/16:10 de mesa) que tv 16:9
+        return "monitor" if a<1.15 else "tv"
+    if tipo=="geladeira":
+        # side-by-side e bem mais larga que a duplex comum
+        return "side_by_side" if a>0.62 else "duplex"
+    if tipo=="teclado":
+        # piano (vertical/de cauda visto de frente) e menos alongado
+        # que o teclado eletronico no pe em X
+        return "piano" if a<1.32 else "teclado"
+    if tipo=="planta":
+        return "flor" if det.get("flor_frac",0)>0.03 else "planta"
     return "padrao"
 
 
@@ -1781,6 +2028,11 @@ def measure(img, tipo, dom):
             return round(frac(cells,dark),3) if cells else 0.0
         det["boca_frac"]=_dark_frac(0.40,0.60,0.46,0.68)
         det["captador_frac"]=_dark_frac(0.35,0.65,0.62,0.86)
+        _bc=[col[y][x] for y in range(int(0.50*ny),ny)
+             for x in range(int(0.15*nx),int(0.85*nx)) if col[y][x]]
+        det["corpo_madeira_frac"]=round(frac(
+            _bc, lambda c: c[0]>70 and c[0]>c[1]>c[2]
+            and 0.25 < c[1]/max(c[0],1) < 0.80),3) if _bc else 0.0
     elif tipo=="cadeira":
         pecas["encosto"]=_piece_color(col,nx,ny,0.15,0.85,0.0,0.45,saturated,dom[0])
         pecas["assento"]=_piece_color(col,nx,ny,0.1,0.9,0.4,0.7,saturated,pecas["encosto"])
@@ -1830,7 +2082,11 @@ def measure(img, tipo, dom):
         pecas["faixa"]=_piece_color(col,nx,ny,0.05,0.95,0.58,0.74,saturated,pecas["chamine"],bright=True)
         _cc=[col[y][x] for y in range(int(0.30*ny),int(0.66*ny))
              for x in range(int(0.08*nx),int(0.80*nx)) if col[y][x]]
-        det["conteiner_frac"]=round(frac(_cc,saturated),3) if _cc else 0.0
+        # rodada 18: luz ruim derruba o maximo absoluto e o
+        # conteiner colorido lia 0.007; saturacao relativa mantem
+        det["conteiner_frac"]=round(frac(
+            _cc, lambda c: max(c)>35
+            and (max(c)-min(c))/max(c) > 0.35),3) if _cc else 0.0
     elif tipo=="mesa":
         pecas["tampo"]=_piece_color(col,nx,ny,0.05,0.95,0.08,0.45,
                                     lambda c: luminance(c)>55,dom[0],bright=True)
@@ -1875,6 +2131,95 @@ def measure(img, tipo, dom):
         pecas["moldura"]=_piece_color(col,nx,ny,0.0,1.0,0.0,1.0,dark,dom[1])
         pecas["camera"]=_piece_color(col,nx,ny,0.30,0.70,0.0,0.22,dark,pecas["moldura"])
         pecas["acento"]=_piece_color(col,nx,ny,0.25,0.75,0.82,1.0,light_gray,dom[2],bright=True)
+    # ---- rodada 19: per-piece colors for the new categories ----
+    elif tipo=="tv":
+        pecas["tela"]=_piece_color(col,nx,ny,0.08,0.92,0.05,0.72,
+                                   lambda c: _sat(c)>35 or luminance(c)<110,
+                                   dom[0],bright=True)
+        pecas["moldura"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.80,dark,dom[1])
+        pecas["base"]=_piece_color(col,nx,ny,0.15,0.85,0.78,1.0,dark,
+                                   pecas["moldura"])
+        pecas["acento"]=_piece_color(col,nx,ny,0.15,0.85,0.10,0.65,saturated,
+                                     pecas["tela"],bright=True)
+    elif tipo=="notebook":
+        pecas["tela"]=_piece_color(col,nx,ny,0.15,0.85,0.05,0.68,
+                                   lambda c: _sat(c)>35 or luminance(c)<110,
+                                   dom[0],bright=True)
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.68,1.0,
+                                    lambda c: luminance(c)>95,dom[1],bright=True)
+        pecas["teclas"]=_piece_color(col,nx,ny,0.12,0.88,0.68,0.92,dark,dom[2])
+        pecas["acento"]=_piece_color(col,nx,ny,0.15,0.85,0.10,0.60,saturated,
+                                     pecas["tela"],bright=True)
+    elif tipo=="fone":
+        pecas["concha"]=_piece_color(col,nx,ny,0.0,1.0,0.45,1.0,saturated,
+                                     dom[0],bright=True)
+        pecas["arco"]=_piece_color(col,nx,ny,0.05,0.95,0.0,0.45,dark,dom[1])
+        pecas["almofada"]=_piece_color(col,nx,ny,0.08,0.92,0.55,0.95,dark,
+                                       pecas["arco"])
+        pecas["acento"]=_piece_color(col,nx,ny,0.0,1.0,0.35,0.85,saturated,
+                                     pecas["concha"],bright=True)
+    elif tipo=="geladeira":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.03,0.97,bright,
+                                    dom[0],bright=True)
+        pecas["puxador"]=_piece_color(col,nx,ny,0.55,1.0,0.10,0.75,
+                                      lambda c: luminance(c)<150 and _sat(c)<70,
+                                      dom[1])
+        pecas["display"]=_piece_color(col,nx,ny,0.05,0.70,0.03,0.35,saturated,
+                                      dom[2],bright=True)
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.75,0.10,0.55,saturated,
+                                     pecas["display"],bright=True)
+    elif tipo=="teclado":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.03,0.97,0.0,0.45,dark,dom[0])
+        pecas["teclas"]=_piece_color(col,nx,ny,0.03,0.97,0.25,0.70,bright,
+                                     [0.92,0.91,0.88],bright=True)
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.0,0.40,saturated,
+                                     dom[2],bright=True)
+        pecas["pe"]=_piece_color(col,nx,ny,0.05,0.95,0.60,1.0,dark,
+                                 pecas["corpo"])
+    elif tipo=="planta":
+        _verde=lambda c: c[1]>c[0]+18 and c[1]>c[2]+18
+        pecas["folha"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.75,_verde,
+                                    [0.04,0.30,0.07],bright=True)
+        pecas["vaso"]=_piece_color(col,nx,ny,0.15,0.85,0.62,1.0,
+                                   lambda c: luminance(c)>40 and not _verde(c),
+                                   dom[1],bright=True)
+        pecas["flor"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.70,
+                                   lambda c: saturated(c) and not _verde(c),
+                                   dom[2],bright=True)
+        # flores ficam na folhagem (topo); a faixa antiga (0-0.70)
+        # incluia o vaso de terracota saturado e toda planta virava flor
+        _top=[col[y][x] for y in range(int(0.45*ny)) for x in range(nx)
+              if col[y][x]]
+        det["flor_frac"]=round(frac(
+            _top,lambda c: saturated(c) and not _verde(c)),3) if _top else 0.0
+    elif tipo=="hamburguer":
+        pecas["pao"]=_piece_color(col,nx,ny,0.10,0.90,0.0,0.45,
+                                  lambda c: c[0]>140 and c[0]>c[1]>c[2],
+                                  [0.72,0.38,0.12],bright=True)
+        pecas["alface"]=_piece_color(col,nx,ny,0.03,0.97,0.35,0.72,
+                                     lambda c: c[1]>c[0]+15 and c[1]>c[2]+15,
+                                     [0.10,0.45,0.08],bright=True)
+        pecas["queijo"]=_piece_color(col,nx,ny,0.03,0.97,0.40,0.78,
+                                     lambda c: c[0]>170 and c[1]>110 and c[2]<110,
+                                     [0.90,0.45,0.03],bright=True)
+        pecas["carne"]=_piece_color(col,nx,ny,0.05,0.95,0.55,0.95,
+                                    lambda c: luminance(c)<115 and c[0]>c[2]+25,
+                                    [0.20,0.08,0.03])
+        pecas["tomate"]=_piece_color(col,nx,ny,0.05,0.95,0.45,0.80,
+                                     lambda c: c[0]>150 and c[0]>c[1]+70,
+                                     [0.65,0.05,0.03],bright=True)
+    elif tipo=="castelo":
+        pecas["parede"]=_piece_color(col,nx,ny,0.05,0.95,0.25,0.98,
+                                     lambda c: luminance(c)>95 and _sat(c)<110,
+                                     dom[0])
+        pecas["telhado"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.45,saturated,
+                                      dom[2],bright=True)
+        pecas["porta"]=_piece_color(col,nx,ny,0.35,0.65,0.62,1.0,
+                                    lambda c: luminance(c)<140 and c[0]>c[2]+20,
+                                    dom[1])
+        pecas["janela"]=_piece_color(col,nx,ny,0.05,0.95,0.20,0.85,dark,dom[1])
+        pecas["bandeira"]=_piece_color(col,nx,ny,0.44,0.72,0.0,0.24,saturated,
+                                       pecas["telhado"],bright=True)
     if "vidro" in pecas:
         _v=pecas["vidro"]
         if max(_v)-min(_v)>0.35: pecas["vidro"]=[0.02,0.05,0.09]

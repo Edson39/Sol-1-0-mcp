@@ -5,10 +5,11 @@ hospedar no **Render** e adicionar como **conector personalizado no
 Claude** (pelo celular mesmo). Quem usa pede por imagem ou texto e
 recebe a prévia + link pra baixar o arquivo `.glb`.
 
-São **27 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
+São **35 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
 objeto, avião, barco, bicicleta, robô, dinossauro, casa, árvore,
 guitarra, caminhão/ônibus, trem, helicóptero, foguete, tênis, drone,
-navio, mesa, luminária, prédio, controle e celular —
+navio, mesa, luminária, prédio, controle, celular, TV/monitor,
+notebook, fone, geladeira, teclado, planta, hambúrguer e castelo —
 com subtipos (picape, esportiva, scooter, trail, ave, lancha,
 sobrado, violão/elétrica...). Com
 imagem, ele identifica o que é e analisa cores/proporções daquela
@@ -19,7 +20,7 @@ foto pra montar o modelo o mais fiel possível.
 | Ferramenta | O que faz |
 |---|---|
 | `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb`. Com `incluir_glb_base64: true`, devolve também o `.glb` em base64 em `structuredContent.glb_base64` (com `glb_tamanho_bytes`), pra embutir em HTML/jogo |
-| `listar_categorias` | Lista as 27 categorias e subtipos |
+| `listar_categorias` | Lista as 35 categorias e subtipos |
 | `status` | Servidor no ar, tempo ligado, modelos gerados |
 
 ## Como subir no Render (pelo celular)
@@ -101,3 +102,16 @@ BLENDER_BIN=/caminho/do/blender PORT=8000 MCP_TOKEN=teste python server.py
 Estrutura: `server.py` (MCP em JSON-RPC/HTTP, só biblioteca padrão),
 `pipeline/` (o gerador do bot Sol), `models/u2netp/` (recorte de
 fundo), `Dockerfile`, `render.yaml`.
+
+## Saída pronta pra jogo (rodada 20)
+
+O `.glb` vem em **metros aproximados** por categoria (carro 4,4 m,
+moto 2,1 m, celular 0,16 m...), origem no **chão/centro**, frente
+**+X**, raiz `Sol_<categoria>` com extras (`sol_dimensoes_m` etc.).
+Peças móveis têm **pivô no eixo** com nome legível e extras
+`sol_tipo`/`sol_eixo_giro`: `Roda_Dianteira_Esquerda` (gira em Z),
+`Direcao`/`Direcao_Dianteira_*` (guidão/garfo ou kingpin),
+`Rotor_Principal`, `Rotor_1..4` (drone), `Helice`, `Volante`,
+`Pedais`. O resto é estático por material (`Carro_Principal`,
+`Moto_Vidro`...). LOD opcional: `SOL_LOD=1` gera também um
+`-lod.glb` decimado ao lado (padrão desligado).
