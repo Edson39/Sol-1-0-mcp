@@ -23,7 +23,8 @@ MODELS = os.environ.get(
     "SOL_MODELS_DIR",
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                  "models"))
-MAX_SIZE = 1024  # analysis/print decal never need more than this
+LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
+MAX_SIZE = 640 if LIGHT else 1024
 
 
 def _mask(img, model, size, mean, std):
@@ -35,8 +36,13 @@ def _mask(img, model, size, mean, std):
         mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
         path = os.path.join(MODELS, model, f"{model}.onnx")
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = os.cpu_count() or 4
+    opts.intra_op_num_threads = 1 if LIGHT else (os.cpu_count() or 4)
     opts.inter_op_num_threads = 1
+    if LIGHT:
+        opts.enable_cpu_mem_arena = False
+        opts.enable_mem_pattern = False
+        opts.graph_optimization_level = \
+            ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
     sess = ort.InferenceSession(path, sess_options=opts,
                                 providers=["CPUExecutionProvider"])
     im = img.resize((size, size), Image.Resampling.LANCZOS)
@@ -47,6 +53,7 @@ def _mask(img, model, size, mean, std):
         lookup = ((levels - mean[c]) / std[c]).astype(np.float32)
         tensor[0, c] = lookup[pixels[:, :, c]]
     pred = sess.run(None, {sess.get_inputs()[0].name: tensor})[0][:, 0]
+    del sess
     pred = np.squeeze(pred)
     ma, mi = pred.max(), pred.min()
     pred = (pred - mi) / max(ma - mi, 1e-6)
@@ -140,7 +147,7 @@ def main():
     mask = _mask(img, "u2netp", 320,
                  (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
     cover = float((np.asarray(mask) > 128).mean())
-    if 0.02 < cover < 0.10:
+    if not LIGHT and 0.02 < cover < 0.10:
         # sparse subject (front plane wings, rocket, thin animal):
         # u2netp often amputates pale/thin parts; isnet keeps them.
         # Only these hard cases pay the heavier model.
@@ -150,7 +157,7 @@ def main():
         if 0.03 < cover2 < 0.60:
             print(f"sparse subject: isnet cover {cover:.3f} -> {cover2:.3f}")
             mask, cover = mask2, cover2
-    if cover < 0.08 or cover > 0.92:
+    if not LIGHT and (cover < 0.08 or cover > 0.92):
         print(f"u2netp mask implausible (cover={cover:.3f}), isnet fallback")
         mask = _mask(img, "isnet-general-use", 1024,
                      (0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
@@ -171,7 +178,7 @@ def main():
             cmask = _mask(crop, "u2netp", 320,
                           (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
             ccover = float((np.asarray(cmask) > 128).mean())
-            if ccover < 0.10 or ccover > 0.92:
+            if not LIGHT and (ccover < 0.10 or ccover > 0.92):
                 cmask = _mask(crop, "isnet-general-use", 1024,
                               (0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
                 ccover = float((np.asarray(cmask) > 128).mean())

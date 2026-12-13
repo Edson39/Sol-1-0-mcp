@@ -393,7 +393,7 @@ def _print_decal():
                     + np.roll(mask, 1, 1) + np.roll(mask, -1, 1)) / 5.0
         crop[:, :, 3] = np.clip(mask * 1.4, 0, 1)
         # cap texture size for the .glb
-        step = max(1, max(crop.shape[:2]) // 256)
+        step = max(1, max(crop.shape[:2]) // (128 if os.environ.get("SOL_LIGHT_MODE") == "1" else 256))
         crop = crop[::step, ::step]
         tex = image_from_rgba("estampa_foto", crop)
 
@@ -585,15 +585,16 @@ def _join_details():
     bpy.ops.object.select_all(action="DESELECT")
 
 apply_pending()
-_join_details()
+if os.environ.get("SOL_LIGHT_MODE") != "1":
+    _join_details()
 
-if preview:
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.export_scene.gltf(filepath=out, export_format="GLB")
+print("GLB_EXPORTED", out, flush=True)
+
+if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
     from previa_estudio import render_studio
     # human front faces +X: azimuth measured from -Y, so ~68 deg
     # puts the camera front-right of the character
     render_studio(preview, azimuth=68, elevation=0.16,
                   res_x=704, res_y=880, target_frac=0.5)
-
-bpy.ops.object.select_all(action="SELECT")
-bpy.ops.export_scene.gltf(filepath=out, export_format="GLB")
-print("GLB_EXPORTED", out)

@@ -19,7 +19,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV BLENDER_BIN=/opt/blender/blender \
     PYTHONUNBUFFERED=1 \
-    OMP_THREAD_LIMIT=2
+    OMP_THREAD_LIMIT=1 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2 \
+    SOL_LIGHT_MODE=1 \
+    SOL_MAX_RSS_MB=420
 
 WORKDIR /app
 COPY requirements.txt .

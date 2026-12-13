@@ -15,10 +15,17 @@ Colors are linear RGB (same convention as extrair_cores.py output).
 Kinds: fabric, denim, skin, hair, fur, scales, wood, metal, chrome,
 plastic, paint, tire, rubber, glass, leather, leaf, plaster, roof.
 """
+import os
+
 import bpy
 import numpy as np
 
-_SIZE = 160
+# Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
+# (512MB). Materiais planos, sem imagens procedurais nem shaders
+# caros (coat/sheen/subsurface). O bot do Discord nao usa esta
+# variavel e continua com textura completa.
+LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
+_SIZE = 64 if LIGHT else 160
 _cache = {}
 
 
@@ -163,6 +170,20 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
                  repeat=1.0, normal_strength=1.0):
     """Principled material with baked procedural base-color (+normal) image."""
     rgb = tuple(float(c) for c in rgb[:3])
+    if LIGHT:
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        bsdf = m.node_tree.nodes["Principled BSDF"]
+        bsdf.inputs["Base Color"].default_value = (*rgb, 1)
+        bsdf.inputs["Roughness"].default_value = max(rough, 0.55)
+        bsdf.inputs["Metallic"].default_value = min(metallic, 0.35)
+        if kind == "glass":
+            bsdf.inputs["Alpha"].default_value = 0.55
+            try:
+                m.surface_render_method = "BLENDED"
+            except Exception:
+                pass
+        return m
     key = (kind, tuple(round(c, 3) for c in rgb), round(repeat, 2))
     m = bpy.data.materials.new(name)
     m.use_nodes = True

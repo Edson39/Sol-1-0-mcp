@@ -64,6 +64,15 @@ foto pra montar o modelo o mais fiel possível.
   Discord — espere algo como **1 a 3 minutos por modelo** no free
   (aqui são ~10–15s). Uma geração por vez; pedidos simultâneos
   esperam na fila.
+- **Modo leve (só neste MCP)**: o plano free tem 512MB de RAM e a
+  geração completa passava disso, derrubando o servidor. Por isso
+  aqui a prévia é 512px com 1 sample e sem denoiser, os materiais
+  são planos (sem textura procedural) e cada geração tem teto de
+  memória — se estourar, ela é encerrada com erro legível em vez
+  de derrubar o servidor, e o `.glb` (exportado antes da prévia)
+  ainda é entregue, com prévia simplificada se necessário. O
+  gerador do bot Sol no Discord e da Sol 1.0 **não** usa modo
+  leve: continua com qualidade total.
 - **Links do `.glb` são temporários** (~1 hora): baixe logo.
 - O recorte de fundo usa só o modelo leve (u2netp); foto com fundo
   muito poluído pode identificar pior que no bot.

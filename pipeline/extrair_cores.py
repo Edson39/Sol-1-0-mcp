@@ -21,6 +21,7 @@ Outputs JSON with:
   component (the main subject) is analyzed
 """
 import json
+import os
 import statistics
 import sys
 from collections import Counter
@@ -146,6 +147,8 @@ def mask_to_component(im, comp):
 class Img:
     def __init__(self, path):
         raw = Image.open(path).convert("RGBA")
+        if os.environ.get("SOL_LIGHT_MODE") == "1" and max(raw.size) > 640:
+            raw.thumbnail((640, 640), Image.Resampling.LANCZOS)
         self.folha_vistas = False
         self.largura_frontal_frac = None
         self.n_vistas = 1

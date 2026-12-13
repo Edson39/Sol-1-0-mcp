@@ -19,6 +19,7 @@ import hmac
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -33,6 +34,11 @@ PIPELINE = os.path.join(BASE, "pipeline")
 BLENDER = os.environ.get("BLENDER_BIN", "blender")
 PORT = int(os.environ.get("PORT", "8000"))
 TOKEN = os.environ.get("MCP_TOKEN", "").strip()
+# Modo leve: padrao neste pacote (Render free = 512MB). So afeta
+# esta copia do gerador; o bot do Discord usa ~/workspace/tools/
+# com qualidade total e nao le esta variavel.
+LIGHT = os.environ.get("SOL_LIGHT_MODE", "1") == "1"
+MAX_RSS_MB = int(os.environ.get("SOL_MAX_RSS_MB", "420"))
 WORK = os.environ.get("SOL_WORK_DIR", "/tmp/sol-mcp")
 os.makedirs(WORK, exist_ok=True)
 START = time.time()
@@ -164,15 +170,134 @@ def categoria_de_texto(descricao):
     return "objeto"
 
 
-def _run(cmd, timeout, env=None):
-    r = subprocess.run(cmd, capture_output=True, text=True,
-                       timeout=timeout, env=env)
-    if r.returncode != 0:
-        raise RuntimeError(
-            f"{os.path.basename(cmd[1] if len(cmd) > 1 else cmd[0])} "
-            f"falhou: {(r.stderr or r.stdout)[-500:]}")
-    return r
+def _rss_grupo_mb(pgid):
+    total = 0
+    try:
+        for nome in os.listdir("/proc"):
+            if not nome.isdigit():
+                continue
+            try:
+                with open(f"/proc/{nome}/stat", "rb") as f:
+                    partes = f.read().rsplit(b")", 1)[-1].split()
+                if int(partes[2]) != pgid:  # pgrp
+                    continue
+                with open(f"/proc/{nome}/status") as f:
+                    for linha in f:
+                        if linha.startswith("VmRSS:"):
+                            total += int(linha.split()[1])
+                            break
+            except Exception:
+                continue
+    except Exception:
+        return 0
+    return total / 1024
 
+
+def _run(cmd, timeout, env=None, max_rss_mb=None):
+    """Roda subprocesso com timeout e teto de memoria.
+
+    Se estourar o teto (ex.: Blender pesado demais pro Render
+    free), mata o grupo inteiro ANTES de o container cair por
+    OOM — o servidor continua de pe e devolve erro legivel.
+    Saida vai pra arquivo temporario (sem pipe entupindo nem
+    acumular log na RAM).
+    """
+    limite = max_rss_mb if max_rss_mb is not None else (
+        MAX_RSS_MB if LIGHT else 0)
+    log_path = os.path.join(WORK, f"log-{uuid.uuid4().hex[:8]}.txt")
+    pico = 0.0
+    estourou = False
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(cmd, stdout=log,
+                                stderr=subprocess.STDOUT,
+                                env=env, start_new_session=True)
+        t0 = time.time()
+        while proc.poll() is None:
+            if limite:
+                pico = max(pico, _rss_grupo_mb(proc.pid))
+                if pico > limite:
+                    estourou = True
+                    break
+            if time.time() - t0 > timeout:
+                break
+            time.sleep(0.25)
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                proc.kill()
+            proc.wait()
+            trecho = ""
+            try:
+                with open(log_path, "rb") as f:
+                    trecho = f.read()[-800:].decode("utf-8", "replace")
+            except Exception:
+                pass
+            os.unlink(log_path)
+            if estourou:
+                raise MemoryError(
+                    f"processo passou de {limite}MB de RAM "
+                    f"(pico {pico:.0f}MB) e foi encerrado pra nao "
+                    f"derrubar o servidor")
+            raise TimeoutError(
+                f"processo passou de {timeout}s e foi encerrado")
+    trecho = ""
+    try:
+        with open(log_path, "rb") as f:
+            trecho = f.read()[-1500:].decode("utf-8", "replace")
+    except Exception:
+        pass
+    try:
+        os.unlink(log_path)
+    except OSError:
+        pass
+    if proc.returncode != 0:
+        nome = os.path.basename(cmd[1] if len(cmd) > 1 else cmd[0])
+        raise RuntimeError(f"{nome} falhou (codigo "
+                           f"{proc.returncode}): {trecho[-500:]}")
+    return trecho
+
+
+def _env_leve(extra=None):
+    env = dict(os.environ)
+    if LIGHT:
+        env.update({
+            "SOL_LIGHT_MODE": "1",
+            "OMP_THREAD_LIMIT": "1", "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+            "MALLOC_ARENA_MAX": "2",
+        })
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _glb_valido(path):
+    try:
+        return (os.path.getsize(path) > 1000
+                and open(path, "rb").read(4) == b"glTF")
+    except Exception:
+        return False
+
+
+def _previa_simples(path, tipo):
+    """Previa de reserva (PIL, sem Blender) quando a previa 3D
+    nao coube na memoria. O .glb continua sendo o modelo real."""
+    try:
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (512, 512), (26, 43, 82))
+        d = ImageDraw.Draw(img)
+        d.ellipse([156, 96, 356, 296], fill=(250, 190, 40))
+        d.text((256, 360), "Sol 1.0", fill=(255, 255, 255),
+               anchor="mm")
+        d.text((256, 392), f"modelo: {tipo}", fill=(210, 220, 240),
+               anchor="mm")
+        d.text((256, 424), "previa simplificada (modo leve)",
+               fill=(160, 175, 205), anchor="mm")
+        img.save(path, "PNG")
+        return True
+    except Exception:
+        return False
 
 def gerar(imagem_b64, descricao, categoria):
     """Pipeline completo. Retorna dict com caminhos e analise."""
@@ -184,21 +309,24 @@ def gerar(imagem_b64, descricao, categoria):
 
     if imagem_b64:
         raw = base64.b64decode(imagem_b64.split(",")[-1])
-        if len(raw) > 12 * 1024 * 1024:
-            raise ValueError("imagem maior que 12MB")
+        limite_mb = 8 if LIGHT else 12
+        if len(raw) > limite_mb * 1024 * 1024:
+            raise ValueError(f"imagem maior que {limite_mb}MB")
         img_path = os.path.join(WORK, f"{job}-entrada.img")
         cut_path = os.path.join(WORK, f"{job}-cut.png")
         open(img_path, "wb").write(raw)
-        env = dict(os.environ)
         try:
             _run([sys.executable, os.path.join(PIPELINE, "recortar_fundo.py"),
-                  img_path, cut_path], timeout=180, env=env)
+                  img_path, cut_path], timeout=90, env=_env_leve())
         except Exception:
             # sem recorte ainda da: normaliza pra PNG com alpha cheio
             from PIL import Image
-            Image.open(img_path).convert("RGBA").save(cut_path)
+            im = Image.open(img_path).convert("RGBA")
+            if LIGHT:
+                im.thumbnail((640, 640), Image.Resampling.LANCZOS)
+            im.save(cut_path)
         _run([sys.executable, os.path.join(PIPELINE, "extrair_cores.py"),
-              cut_path, cores_path], timeout=120)
+              cut_path, cores_path], timeout=60, env=_env_leve())
         analise = json.load(open(cores_path))
         if categoria:  # usuario forcou a categoria
             analise["tipo"] = categoria
@@ -222,20 +350,48 @@ def gerar(imagem_b64, descricao, categoria):
                "--python", os.path.join(PIPELINE, "montar_objeto.py"),
                "--", cores_path, glb, previa]
 
+    # 1a tentativa: modelo + previa leve. O pipeline exporta o
+    # .glb ANTES da previa, entao mesmo se a previa estourar o
+    # teto de RAM o arquivo ja existe e e entregue.
+    # 2a tentativa (so se nao saiu .glb): sem previa nenhuma.
     ultimo = None
-    for extra in ({}, {"PREVIEW_SAMPLES": "2", "PREVIEW_SIMPLE": "1"}):
+    for extra in ({}, {"SOL_NO_PREVIEW": "1"}):
         try:
-            _run(cmd, timeout=600, env=dict(os.environ, **extra))
-            if os.path.exists(glb) and os.path.getsize(glb) > 1000:
-                break
-        except Exception as e:  # tenta de novo com previa mais leve
+            _run(cmd, timeout=300, env=_env_leve(extra))
+        except Exception as e:
             ultimo = e
-    if not (os.path.exists(glb) and open(glb, "rb").read(4) == b"glTF"):
-        raise RuntimeError(f"geracao falhou: {ultimo}")
+        if _glb_valido(glb):
+            break
+    if not _glb_valido(glb):
+        raise RuntimeError(
+            f"nao consegui gerar o modelo ({ultimo}). Tente de "
+            f"novo ou mande uma imagem menor/mais simples.")
+    previa_ok = os.path.exists(previa) and os.path.getsize(previa) > 1000
+    if not previa_ok:
+        previa_ok = _previa_simples(previa, tipo)
+    elif LIGHT:
+        # previa menor no retorno = menos RAM no base64
+        try:
+            from PIL import Image
+            from PIL import ImageFilter
+            im = Image.open(previa).convert("RGB")
+            if max(im.size) > 512:
+                im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            # 1 sample sem denoiser granula; mediana barata suaviza
+            im = im.filter(ImageFilter.MedianFilter(3))
+            im.save(previa, "PNG", optimize=True)
+        except Exception:
+            pass
+    for lixo in (cores_path,
+                 os.path.join(WORK, f"{job}-entrada.img"),
+                 os.path.join(WORK, f"{job}-cut.png")):
+        try:
+            os.unlink(lixo)
+        except OSError:
+            pass
     return {"job": job, "tipo": tipo, "analise": analise, "glb": glb,
-            "previa": previa if os.path.exists(previa) else None,
+            "previa": previa if previa_ok else None,
             "tempo_s": round(time.time() - t0, 1)}
-
 
 TOOLS = [
     {
@@ -293,6 +449,7 @@ def call_tool(name, args, base_url):
         return {"content": [{"type": "text", "text": json.dumps({
             "servidor": "Sol 1.0 MCP (Alves Cloud)", "no_ar": True,
             "ligado_ha_s": int(time.time() - START),
+            "modo_leve": LIGHT,
             "categorias": len(CATEGORIAS), **STATS},
             ensure_ascii=False, indent=2)}]}
     if name != "gerar_modelo_3d":

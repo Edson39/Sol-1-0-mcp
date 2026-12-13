@@ -3060,9 +3060,16 @@ if tipo in _BASE_ASPECT and MED.get("aspect") and not CUSTOM:
             if _o.type == "MESH":
                 scale_about(_o, (0, 0, 0), (_f, 1.0, 1.0 / (_f ** 0.55)))
 apply_pending()
-join_by_material()
+if os.environ.get("SOL_LIGHT_MODE") != "1":
+    join_by_material()
 
-if preview:
+# Exporta o .glb ANTES da previa: se a previa estourar memoria
+# (Render free), o arquivo ja esta no disco e o servidor entrega.
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.export_scene.gltf(filepath=out, export_format="GLB")
+print("GLB_EXPORTED", tipo, out, flush=True)
+
+if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
     from previa_estudio import render_studio
     angles = {"carro": (48, 0.30), "moto": (40, 0.28), "bicicleta": (40, 0.30),
               "animal": (40, 0.32), "dinossauro": (42, 0.34), "aviao": (48, 0.45),
@@ -3079,7 +3086,3 @@ if preview:
     else:
         render_studio(preview, azimuth=az, elevation=elev, res_x=720,
                       res_y=720)
-
-bpy.ops.object.select_all(action="SELECT")
-bpy.ops.export_scene.gltf(filepath=out, export_format="GLB")
-print("GLB_EXPORTED", tipo, out)
