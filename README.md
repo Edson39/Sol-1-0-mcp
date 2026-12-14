@@ -5,7 +5,7 @@ hospedar no **Render** e adicionar como **conector personalizado no
 Claude** (pelo celular mesmo). Quem usa pede por imagem ou texto e
 recebe a prévia + link pra baixar o arquivo `.glb`.
 
-São **81 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
+São **101 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
 objeto, avião, barco, bicicleta, robô, dinossauro, casa, árvore,
 guitarra, caminhão/ônibus, trem, helicóptero, foguete, tênis, drone,
 navio, mesa, luminária, prédio, controle, celular, TV/monitor,
@@ -17,18 +17,34 @@ capacete, garrafa, caneca, guarda-chuva, livro, chave,
 violino, panela, trompete, cadeira gamer, ar-condicionado,
 máquina de lavar, aspirador, halteres, barraca, fogueira,
 microfone, saxofone, patins, carrinho de bebê, piano de cauda,
-computador, impressora, chinelo, submarino e esteira —
-com subtipos (picape, esportiva, scooter, trail, ave, lancha,
+computador, impressora, chinelo, submarino, esteira, trator,
+empilhadeira, escavadeira, guindaste, tanque de guerra, canhão,
+dragão, unicórnio, balão, paraquedas, prancha de surf, caiaque,
+jetski, espada, escudo, machado, picareta, satélite, telescópio
+e globo — com subtipos (picape, esportiva, scooter, trail, ave, lancha,
 sobrado, violão/elétrica...). Com
 imagem, ele identifica o que é e analisa cores/proporções daquela
 foto pra montar o modelo o mais fiel possível.
+
+## Crédito da base corporal (pessoa)
+
+O modelo de **pessoa** usa como padrão uma base corporal derivada
+do modelo "Ski Mask Robber (FIVEM)", de **Wawan Ngawi /
+theba5tard** (Sketchfab), licenciada sob **CC-BY-4.0**
+(https://creativecommons.org/licenses/by/4.0/). Foram mantidos só
+os volumes corporais (torso/braços, pernas, mãos, calçados),
+repintáveis por zona; cabeça/cabelo/rosto foram recriados e os
+acessórios/identidade do original removidos. O crédito também vai
+nos metadados (`sol_credito`) de todo `.glb` de pessoa gerado.
+Se a base corporal falhar, o gerador cai automaticamente pra base
+humana antiga (fallback, com rig andar/idle).
 
 ## Ferramentas MCP
 
 | Ferramenta | O que faz |
 |---|---|
 | `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb`. Com `incluir_glb_base64: true`, devolve também o `.glb` em base64 em `structuredContent.glb_base64` (com `glb_tamanho_bytes`), pra embutir em HTML/jogo |
-| `listar_categorias` | Lista as 81 categorias e subtipos |
+| `listar_categorias` | Lista as 101 categorias e subtipos |
 | `status` | Servidor no ar, tempo ligado, modelos gerados |
 
 ## Como subir no Render (pelo celular)
@@ -83,13 +99,14 @@ foto pra montar o modelo o mais fiel possível.
   esperam na fila.
 - **Modo leve (só neste MCP)**: o plano free tem 512MB de RAM e a
   geração completa passava disso, derrubando o servidor. Por isso
-  aqui a prévia é 512px com 1 sample e sem denoiser, os materiais
-  são planos (sem textura procedural) e cada geração tem teto de
-  memória — se estourar, ela é encerrada com erro legível em vez
-  de derrubar o servidor, e o `.glb` (exportado antes da prévia)
-  ainda é entregue, com prévia simplificada se necessário. O
-  gerador do bot Sol no Discord e da Sol 1.0 **não** usa modo
-  leve: continua com qualidade total.
+  aqui a geometria é mais leve, a textura procedural é 32px sem
+  mapas de normal/rugosidade, o modelo é gerado sem prévia e a
+  prévia (384px, 1 sample, sem denoiser) é renderizada depois, do
+  `.glb`, em processo separado com teto de memória — se estourar,
+  ela é encerrada sem derrubar o servidor, o `.glb` é entregue do
+  mesmo jeito e a prévia sai simplificada. O gerador do bot Sol no
+  Discord e da Sol 1.0 **não** usa modo leve: continua com
+  qualidade total.
 - **Links do `.glb` são temporários** (até **24 horas** enquanto o
   servidor estiver no ar; reinício/deploy apaga o disco efêmero
   antes): baixe ou embuta logo. **CORS é liberado**

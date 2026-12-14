@@ -66,12 +66,25 @@ def _cyclorama(center, radius, floor_z, material):
 def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
                   target_frac=0.5, theme=None, zoom=0.92):
     scene = bpy.context.scene
-    # Modo leve (MCP/Render free): 512px, 1 sample, sem denoiser.
+    # Modo leve (MCP/Render free): 384px, 1 sample, sem denoiser.
     # So a copia do MCP usa SOL_LIGHT_MODE; o bot segue cheio.
+    # Rodada 175: pipeline atual (101 categorias) estourou o teto
+    # de 420MB no pico do Cycles a 512px (434-560MB medidos);
+    # 384px + tile pequeno + simplify seguram o pico.
     light = os.environ.get("SOL_LIGHT_MODE") == "1"
     if light:
-        res_x, res_y = 512, max(256, int(512 * res_y / res_x))
+        res_y = max(192, int(min(res_x, 384) * res_y / res_x))
+        res_x = min(res_x, 384)
         scene.cycles.use_persistent_data = False
+        try:
+            scene.cycles.tile_size = 64
+        except Exception:
+            pass
+        try:
+            scene.render.use_simplify = True
+            scene.render.simplify_subdivision_render = 0
+        except Exception:
+            pass
     # rodada 12 (velocidade): knobs por env pra medir antes de mudar
     # o padrao; defaults = comportamento aprovado ate a rodada 11
     scene.render.engine = os.environ.get("PREVIEW_ENGINE", "CYCLES")

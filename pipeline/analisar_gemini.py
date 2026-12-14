@@ -7,7 +7,7 @@ pede JSON estrito no formato que o pipeline ja consome e funde o
 resultado na analise por regras do extrair_cores.py:
 
 - categoria/subtipo/confianca/descricao vem da IA (validada contra
-  as 81 categorias; fora da lista cai pra mais proxima ou regras)
+  as categorias do pipeline; fora da lista cai pra mais proxima)
 - cores por peca da IA (hex) sobrescrevem so chaves de `pecas` que
   o builder da categoria ja usa, convertidas pra RGB linear
 - se a categoria da IA difere da das regras, medidas/pecas/detalhes
@@ -49,7 +49,7 @@ HOST = "generativelanguage.googleapis.com"
 MODELO_PADRAO = "gemini-3.5-flash-lite"
 # rodada 106: versao do prompt entra na chave do cache; mudou o
 # prompt, sobe a versao e o cache velho nao e reaproveitado
-PROMPT_VERSION = "v2-rodadas101-105"
+PROMPT_VERSION = "v3-rodada139"
 
 CATEGORIAS = [
     "humano", "carro", "moto", "cadeira", "animal", "aviao", "barco",
@@ -67,6 +67,22 @@ CATEGORIAS = [
     "barraca", "fogueira", "microfone", "saxofone", "patins",
     "carrinho_bebe", "piano", "computador", "impressora", "chinelo",
     "submarino", "esteira",
+    # rodada 131
+    "trator", "empilhadeira",
+    # rodada 132
+    "escavadeira", "guindaste",
+    # rodada 133
+    "tanque_guerra", "canhao",
+    # rodada 134
+    "dragao", "unicornio",
+    # rodada 135
+    "balao", "paraquedas",
+    # rodada 136
+    "prancha_surf", "caiaque", "jetski",
+    # rodada 138
+    "espada", "escudo", "machado", "picareta",
+    # rodada 139
+    "satelite", "telescopio", "globo",
 ]
 
 # sinonimos que a IA pode devolver -> categoria do pipeline
@@ -89,16 +105,44 @@ SINONIMOS = {
     "relogio_de_parede": "relogio_parede", "cadeira_de_escritorio": "cadeira_gamer",
     "controle_de_videogame": "controle", "joystick": "controle",
     "tenis_de_corrida": "tenis", "bota_de_cano": "bota",
+    # rodada 131
+    "trator_agricola": "trator", "empilhadeira_eletrica": "empilhadeira",
+    "forklift": "empilhadeira", "tractor": "trator",
+    # rodada 132
+    "retroescavadeira": "escavadeira", "pa_mecanica": "escavadeira",
+    "grua": "guindaste", "munck": "guindaste",
+    # rodada 133 (tanque sozinho = tanque_guerra no contexto 3D;
+    # caixa d'agua continua objeto pelas regras/IA)
+    "tanque_de_guerra": "tanque_guerra", "blindado": "tanque_guerra",
+    "canhao_de_guerra": "canhao", "artilharia": "canhao",
+    # rodada 134
+    "dragon": "dragao", "unicorn": "unicornio",
+    # rodada 135
+    "balao_de_ar_quente": "balao", "parapente": "paraquedas",
+    "parachute": "paraquedas",
+    # rodada 136
+    "prancha_de_surf": "prancha_surf", "surfboard": "prancha_surf",
+    "kayak": "caiaque", "jet_ski": "jetski", "moto_aquatica": "jetski",
+    # rodada 138
+    "sword": "espada", "katana": "espada", "shield": "escudo",
+    "axe": "machado", "machado_de_guerra": "machado",
+    "pickaxe": "picareta",
+    # rodada 139
+    "satellite": "satelite", "telescope": "telescopio",
+    "globo_terrestre": "globo", "globe": "globo",
 }
 
 # subtipos que os builders conhecem (fora da lista = descartado)
 SUBTIPOS = {
-    "carro": {"seda", "hatch", "suv", "picape", "esportivo"},
+    "carro": {"seda", "hatch", "suv", "picape", "esportivo",
+              # rodada 137
+              "ambulancia", "viatura", "taxi", "van"},
     "caminhao": {"bau", "onibus"},
     "trem": {"trem", "metro"},
     "moto": {"street", "naked", "esportiva", "custom", "trail",
              "cross", "scooter"},
     "animal": {"cao", "felino", "ave", "peixe", "cavalo"},
+    "dragao": {"padrao"}, "unicornio": {"padrao"},
     "casa": {"terrea", "sobrado"},
     "aviao": {"comercial", "caca"},
     "barco": {"veleiro", "lancha"},
@@ -151,6 +195,12 @@ ACESSORIOS_HUMANO = {
 }
 ACESSORIOS_ANIMAL = {
     "coleira": ("collar", "collar_color", {}),
+    # rodada 170: acessorios pet que o builder ganhou na 168
+    "peitoral": ("peitoral", "peitoral_cor", {}),
+    "bandana": ("bandana", "bandana_cor", {}),
+    "roupa_pet": ("roupa_pet", "roupa_pet_cor", {}),
+    "roupa": ("roupa_pet", "roupa_pet_cor", {}),
+    "camiseta_pet": ("roupa_pet", "roupa_pet_cor", {}),
 }
 
 # rodada 102: contagem de pecas que a IA consegue contar na foto.
@@ -264,11 +314,22 @@ def _validar_contagens(bruto):
     return out
 
 
+# rodada 137: servico dito como categoria vira carro+subtipo
+SUBTIPO_CATEGORIA = {"ambulancia": "ambulancia", "viatura": "viatura",
+                     "taxi": "taxi", "van": "van",
+                     "carro_de_policia": "viatura",
+                     "policia": "viatura"}
+
+
 def validar(bruto):
     """JSON bruto da IA -> dict limpo ou None se inutilizavel."""
     if not isinstance(bruto, dict):
         return None
+    _bruta = _norm(bruto.get("categoria") or bruto.get("tipo"))
     tipo = categoria_valida(bruto.get("categoria") or bruto.get("tipo"))
+    if _bruta in SUBTIPO_CATEGORIA:
+        tipo = "carro"
+        bruto = dict(bruto, subtipo=SUBTIPO_CATEGORIA[_bruta])
     if not tipo:
         return None
     conf = bruto.get("confianca")
@@ -311,7 +372,43 @@ def validar(bruto):
             continue
         if nome and nome not in acessorios:
             acessorios[nome] = cor
+    # rodada 169: descricao da pessoa pela IA vira detalhe do
+    # builder (cabelo/manga/parte de baixo/expressao/estampa)
+    pessoa = {}
+    bruto_p = bruto.get("pessoa") or {}
+    if isinstance(bruto_p, dict):
+        _opcoes_p = {
+            "cabelo_estilo": {"curto", "longo", "cacheado",
+                              "espetado", "preso", "moicano",
+                              "careca", "ondulado"},
+            "manga": {"curta", "longa"},
+            "parte_baixo": {"calca", "shorts", "bermuda",
+                            "vestido", "saia"},
+            "expressao": {"sorriso", "serio", "surpreso", "triste"},
+            "estampa": {"faixas", "circulo", "nenhuma"},
+        }
+        for _chave, _validos in _opcoes_p.items():
+            _valor = _norm(bruto_p.get(_chave))
+            if _valor in _validos:
+                pessoa[_chave] = _valor
+    # rodada 170: descricao do animal pela IA (porte/focinho/
+    # orelha/cauda) vira detalhe do builder
+    animal = {}
+    bruto_a = bruto.get("animal") or {}
+    if isinstance(bruto_a, dict):
+        _opcoes_a = {
+            "porte": {"pequeno", "medio", "grande"},
+            "focinho": {"curto", "medio", "longo"},
+            "orelha": {"ereta", "caida"},
+            "cauda": {"curta", "media", "longa", "enrolada"},
+        }
+        for _chave, _validos in _opcoes_a.items():
+            _valor = _norm(bruto_a.get(_chave))
+            if _valor in _validos:
+                animal[_chave] = _valor
     return {
+        "animal": animal,
+        "pessoa": pessoa,
         "tipo": tipo,
         "subtipo": subtipo,
         "confianca": round(conf, 3),
@@ -348,12 +445,18 @@ Responda SOMENTE um JSON valido, sem markdown, neste formato:
  "material": "plastico|metal|madeira|tecido|couro|borracha|vidro|ceramica",
  "acabamento": "fosco|brilhante|metalico|transparente",
  "acessorios": [{"nome": "bone", "cor": "#rrggbb"}],
+ "pessoa": {"cabelo_estilo": "curto", "manga": "curta",
+            "parte_baixo": "calca", "expressao": "sorriso",
+            "estampa": "nenhuma"},
+ "animal": {"porte": "medio", "focinho": "medio",
+            "orelha": "caida", "cauda": "media"},
  "contagens": {"rotores": 4}}
 
-categoria DEVE ser exatamente uma destas 81:
+categoria DEVE ser exatamente uma destas:
 %s
 
-subtipo: use quando couber (carro: seda/hatch/suv/picape/esportivo;
+subtipo: use quando couber (carro: seda/hatch/suv/picape/esportivo/
+ambulancia/viatura/taxi/van;
 moto: street/esportiva/custom/trail/cross/scooter; animal:
 cao/felino/ave/peixe/cavalo; aviao: comercial/caca; barco:
 veleiro/lancha; guitarra: violao/eletrica; caminhao: bau/onibus;
@@ -367,8 +470,17 @@ cores em hex da cor REAL do objeto (sem sombra/iluminacao).
 pose so importa pra pessoa/animal; nos outros use "em_pe".
 acessorios: SO os que voce ve de verdade. Pessoa: bone, chapeu,
 oculos, oculos_de_sol, barba, mochila, gravata, cachecol, luva,
-relogio, pulseira, brinco, corrente. Animal: coleira. Sem
+relogio, pulseira, brinco, corrente. Animal: coleira,
+peitoral, bandana, roupa_pet. Sem
 acessorio visivel, lista vazia [].
+pessoa: SO se categoria humano -- cabelo_estilo
+curto/longo/cacheado/espetado/preso/moicano/careca; manga
+curta/longa; parte_baixo calca/shorts/vestido/saia; expressao
+sorriso/serio/surpreso/triste; estampa faixas/circulo/nenhuma
+(grafismo visivel no peito). Nao e pessoa: omita ou {}.
+animal: SO se categoria animal -- porte pequeno/medio/grande;
+focinho curto/medio/longo; orelha ereta/caida; cauda
+curta/media/longa/enrolada. Nao e animal: omita ou {}.
 material/acabamento: o do corpo principal (carro fosco =
 "fosco", cromado = "metalico", garrafa de vidro = material
 "vidro" + "transparente").
@@ -861,6 +973,41 @@ def fundir(analise, ia, cut_path=None, conferir_cores=False):
                     analise["beard"] = True
                 if chave in ("shorts", "bermuda"):
                     analise["shorts"] = True
+    # rodada 169: pessoa descrita pela IA nas flags do builder
+    if tipo_ia == "humano" and ia.get("pessoa"):
+        _p = ia["pessoa"]
+        if _p.get("cabelo_estilo"):
+            analise["hair_style"] = _p["cabelo_estilo"]
+        if _p.get("manga"):
+            analise["long_sleeve"] = _p["manga"] == "longa"
+        if _p.get("parte_baixo") in ("shorts", "bermuda"):
+            analise["shorts"] = True
+        elif _p.get("parte_baixo") in ("vestido", "saia"):
+            analise["vestido"] = True
+        elif _p.get("parte_baixo") == "calca":
+            analise["shorts"] = False
+        if _p.get("expressao"):
+            analise["expressao"] = _p["expressao"]
+        if _p.get("estampa") in ("faixas", "circulo"):
+            analise["has_print"] = True
+            analise["print_shape"] = _p["estampa"]
+        elif _p.get("estampa") == "nenhuma":
+            analise["has_print"] = False
+        analise["pessoa_ia"] = sorted(_p)
+    # rodada 170: animal descrito pela IA nos detalhes do builder
+    if tipo_ia == "animal" and ia.get("animal"):
+        _a = ia["animal"]
+        _det = dict(analise.get("detalhes") or {})
+        if _a.get("porte") in ("pequeno", "grande"):
+            _det["porte_animal"] = _a["porte"]
+        if _a.get("focinho") in ("curto", "longo"):
+            _det["focinho"] = _a["focinho"]
+        if _a.get("orelha"):
+            _det["orelha_estilo"] = _a["orelha"]
+        if _a.get("cauda") in ("curta", "longa", "enrolada"):
+            _det["cauda_estilo"] = _a["cauda"]
+        analise["detalhes"] = _det
+        analise["animal_ia"] = sorted(_a)
     if rejeitadas:
         analise["cores_ia_rejeitadas"] = rejeitadas
     return analise

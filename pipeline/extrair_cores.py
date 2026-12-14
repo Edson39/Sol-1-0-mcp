@@ -219,8 +219,10 @@ class Img:
         # etc.) em memoria, sem arquivo temporario
         if raw is None:
             raw = Image.open(path).convert("RGBA")
-        if os.environ.get("SOL_LIGHT_MODE") == "1" and max(raw.size) > 640:
-            raw.thumbnail((640, 640), Image.Resampling.LANCZOS)
+            # modo leve (SO MCP/Render): analise em 640px
+            if os.environ.get("SOL_LIGHT_MODE") == "1" \
+                    and max(raw.size) > 640:
+                raw.thumbnail((640, 640), Image.Resampling.LANCZOS)
         else:
             raw = raw.convert("RGBA").copy()
         self.folha_vistas = False
@@ -600,7 +602,23 @@ def _classify_scored_once(img):
                           "saxofone", "patins", "carrinho_bebe",
                           # rodada 92: categorias finais
                           "piano", "computador", "impressora",
-                          "chinelo", "submarino", "esteira")}
+                          "chinelo", "submarino", "esteira",
+                          # rodada 131
+                          "trator", "empilhadeira",
+                          # rodada 132
+                          "escavadeira", "guindaste",
+                          # rodada 133
+                          "tanque_guerra", "canhao",
+                          # rodada 134
+                          "dragao", "unicornio",
+                          # rodada 135
+                          "balao", "paraquedas",
+                          # rodada 136
+                          "prancha_surf", "caiaque", "jetski",
+                          # rodada 138
+                          "espada", "escudo", "machado", "picareta",
+                          # rodada 139
+                          "satelite", "telescopio", "globo")}
     why = {t: [] for t in s}
 
     def add(t, pts, motivo):
@@ -2067,6 +2085,85 @@ def _classify_scored_once(img):
     for _cat, _hit, _pts in _r120:
         if _hit:
             add(_cat, _pts, "combo foto dificil rodada 120")
+    # ---- rodada 131: trator/empilhadeira. Gates medidos no
+    # conjunto desenhado proprio (normal/espelhado/pequeno/3-4/
+    # escuro/claro) com zero hits nos controles desenhados.
+    _r131 = [
+        ("trator", 0.92 < a < 1.50 and f["symmetry"] < 0.58
+         and max(f["wheel_l"], f["wheel_r"]) > 0.82
+         and f["mid_density"] > 0.78 and 0.46 < f["overall"] < 0.68
+         and 0.42 < f["top_width"] < 0.70 and f["sat_frac"] > 0.42
+         and f["bottom_density"] < 0.52 and f["hue_bins"] >= 2, 30.0),
+        ("empilhadeira", 0.85 < a < 1.40 and f["top_width"] < 0.20
+         and f["window_dark"] > 0.72 and f["symmetry"] < 0.48
+         and 0.36 < f["overall"] < 0.52 and f["trunk"] > 0.82
+         and f["hue_bins"] <= 2 and f["dark_frac"] > 0.42
+         and 0.52 < f["mid_width"] < 0.78, 30.0),
+    ]
+    for _cat, _hit, _pts in _r131:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 131: multi-sinal")
+    # ---- rodada 132: escavadeira/guindaste (gates medidos no
+    # conjunto desenhado, zero hits fora dele no cache de features)
+    _r132 = [
+        ("escavadeira", 0.95 < a < 1.50 and f["symmetry"] < 0.42 and f["top_width"] < 0.20 and f["mid_width"] > 0.82 and 0.40 < f["overall"] < 0.55 and f["sat_frac"] > 0.48 and f["trunk"] > 0.90 and f["center_bottom"] > 0.80 and f["hue_bins"] <= 3 and f["w_lower"] > 0.82, 30.0),
+        ("guindaste", 0.80 < a < 1.35 and f["symmetry"] < 0.30 and 0.28 < f["overall"] < 0.42 and f["sat_frac"] > 0.55 and f["mid_density"] < 0.35 and f["w_lower"] > 0.85 and 0.18 < f["top_width"] < 0.36 and f["hue_bins"] <= 2, 30.0),
+    ]
+    for _cat, _hit, _pts in _r132:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 132: multi-sinal")
+    # ---- rodada 133: tanque_guerra/canhao
+    _r133 = [
+        ("tanque_guerra", 1.45 < a < 2.20 and f["top_width"] < 0.20 and 0.55 < f["overall"] < 0.68 and f["hue_bins"] <= 2 and f["center_bottom"] > 0.90 and f["bottom_density"] > 0.68 and 0.45 < f["symmetry"] < 0.72 and 0.58 < f["mid_width"] < 0.78 and (f["sat_frac"] > 0.55 or f["dark_frac"] > 0.90), 30.0),
+        ("canhao", 0.80 < a < 1.30 and f["symmetry"] < 0.32 and f["top_width"] < 0.16 and f["mid_width"] < 0.42 and 0.24 < f["overall"] < 0.36 and f["w_lower"] < 0.45 and 0.65 < f["trunk"] < 0.88 and f["hue_bins"] <= 2 and (f["sat_frac"] > 0.80 or f["dark_frac"] > 0.90), 30.0),
+    ]
+    for _cat, _hit, _pts in _r133:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 133: multi-sinal")
+    # ---- rodada 134: dragao/unicornio
+    _r134 = [
+        ("dragao", 0.90 < a < 1.45 and f["symmetry"] < 0.50 and 0.32 < f["overall"] < 0.46 and f["sat_frac"] > 0.70 and f["hue_bins"] >= 2 and f["top_width"] < 0.42 and 0.42 < f["mid_width"] < 0.65 and f["bottom_density"] < 0.38 and f["dark_frac"] < 0.35, 30.0),
+        ("unicornio", 0.82 < a < 1.30 and f["top_width"] < 0.06 and 0.24 < f["overall"] < 0.36 and f["hue_bins"] >= 3 and f["trunk"] < 0.15 and f["bottom_density"] < 0.22 and f["symmetry"] < 0.45 and 0.25 < f["sat_frac"] < 0.55, 30.0),
+    ]
+    for _cat, _hit, _pts in _r134:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 134: multi-sinal")
+    # ---- rodada 135: balao/paraquedas
+    _r135 = [
+        ("balao", 0.45 < a < 0.78 and f["symmetry"] > 0.90 and 0.54 < f["overall"] < 0.68 and f["sat_frac"] > 0.85 and f["mid_width"] > 0.80 and f["w_lower"] < 0.42 and f["top_density"] > 0.65 and f["hue_bins"] <= 3, 30.0),
+        ("paraquedas", 0.65 < a < 1.05 and f["symmetry"] > 0.90 and 0.29 < f["overall"] < 0.40 and f["sat_frac"] > 0.80 and f["top_density"] > 0.62 and f["mid_density"] < 0.28 and f["bottom_density"] < 0.12 and f["w_lower"] < 0.25, 30.0),
+    ]
+    for _cat, _hit, _pts in _r135:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 135: multi-sinal")
+    # ---- rodada 136: prancha_surf/caiaque/jetski
+    _r136 = [
+        ("prancha_surf", 0.16 < a < 0.34 and f["symmetry"] > 0.92 and 0.66 < f["overall"] < 0.82 and f["sat_frac"] > 0.80 and f["mid_width"] > 0.85 and f["trunk"] > 0.85 and f["top_width"] < 0.34, 30.0),
+        ("caiaque", 1.15 < a < 1.85 and 0.62 < f["symmetry"] < 0.85 and 0.26 < f["overall"] < 0.40 and f["sat_frac"] > 0.80 and f["mid_width"] < 0.14 and f["bottom_density"] > 0.68 and f["top_density"] < 0.22 and f["hue_bins"] <= 2, 30.0),
+        ("jetski", 1.40 < a < 2.20 and 0.65 < f["symmetry"] < 0.88 and 0.46 < f["overall"] < 0.62 and f["top_width"] < 0.20 and f["top_density"] < 0.16 and f["bottom_density"] > 0.68 and f["hue_bins"] <= 2 and f["w_lower"] > 0.85, 30.0),
+    ]
+    for _cat, _hit, _pts in _r136:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 136: multi-sinal")
+    # ---- rodada 138: espada/escudo/machado/picareta
+    _r138 = [
+        ("espada", 0.60 < a < 1.00 and f["symmetry"] < 0.25 and 0.12 < f["overall"] < 0.23 and f["mid_width"] < 0.30 and f["top_width"] < 0.16 and f["hue_bins"] <= 3 and f["trunk"] < 0.32, 30.0),
+        ("escudo", 0.45 < a < 0.78 and f["symmetry"] > 0.92 and 0.68 < f["overall"] < 0.83 and f["sat_frac"] > 0.80 and f["top_width"] > 0.88 and f["top_density"] > 0.90 and f["bottom_density"] < 0.28, 30.0),
+        ("machado", 0.55 < a < 0.95 and f["symmetry"] < 0.25 and 0.20 < f["overall"] < 0.34 and f["mid_width"] < 0.20 and 0.30 < f["top_width"] < 0.50 and f["trunk"] < 0.12 and f["hue_bins"] <= 2, 30.0),
+        ("picareta", a < 0.30 and f["symmetry"] > 0.85 and 0.52 < f["overall"] < 0.70 and f["top_width"] > 0.85 and f["trunk"] > 0.90 and f["hue_bins"] <= 2, 30.0),
+    ]
+    for _cat, _hit, _pts in _r138:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 138: multi-sinal")
+    # ---- rodada 139: satelite/telescopio/globo
+    _r139 = [
+        ("satelite", 1.22 < a < 1.55 and f["symmetry"] > 0.95 and f["overall"] > 0.62 and f["trunk"] > 0.80 and f["hue_bins"] <= 2 and f["w_lower"] > 0.90 and (f["top_width"] > 0.92 or f["overall"] < 0.75), 30.0),
+        ("telescopio", 0.55 < a < 1.20 and f["symmetry"] < 0.25 and 0.22 < f["overall"] < 0.34 and f["hue_bins"] <= 2 and f["mid_width"] < 0.42 and f["top_width"] < 0.32 and f["trunk"] < 0.48, 30.0),
+        ("globo", 0.52 < a < 0.88 and 0.70 < f["symmetry"] < 0.88 and 0.54 < f["overall"] < 0.68 and f["sat_frac"] > 0.85 and f["hue_bins"] >= 3 and f["mid_density"] > 0.74, 30.0),
+    ]
+    for _cat, _hit, _pts in _r139:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 139: multi-sinal")
     # objeto: dense blob that fits nothing else
     if f["overall"] > 0.55 and a < 1.15:
         add("objeto", 2.0, "forma densa sem traço de categoria")
@@ -2306,6 +2403,20 @@ def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback,
         s = region; _fringe = True
     if len(s) < 8:
         return fallback
+    # rodada 171: brilho especular (branco estourado) e sombra
+    # profunda sao minoria na peca pintada, mas o peso por brilho
+    # fazia o branco especular vencer o bucket em foto com sombra
+    # (erro medido 228-306 no conjunto sintetico: tanque vermelho
+    # saia branco). Remove os dois extremos quando sao minoria e
+    # sobra peca de verdade; peca branca/preta de verdade e
+    # maioria no extremo e fica intacta.
+    if len(s) >= 40 and not _fringe:
+        _sem = [c for c in s
+                if not (luminance(c) > 232 and _sat(c) < 28)
+                and luminance(c) >= 14]
+        if 8 <= len(_sem) and len(_sem) >= 0.55 * len(s) \
+                and len(_sem) < len(s):
+            s = _sem
     buckets = Counter((r // 32, g // 32, b // 32) for r, g, b in s)
     if bright and not _fringe:
         # painted pieces: the shaded side of the tank outnumbers the
@@ -2326,14 +2437,37 @@ def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback,
         _b = buckets.most_common(1)[0][0]
     # rodada 13: median of the bucket's real pixels, not its centre
     px = [c for c in s if (c[0] // 32, c[1] // 32, c[2] // 32) == _b]
+    if bright and not _fringe and len(px) >= 12 \
+            and _sat(px[len(px) // 2]) > 45:
+        # rodada 171: o gradiente de sombra espalha a mesma tinta
+        # por varios buckets e o bucket do meio (mais populoso)
+        # vencia o lado iluminado. Junta os pixels da mesma
+        # cromaticidade (mesma cor, brilho qualquer) pra o quarto
+        # mais claro ser a tinta iluminada de verdade.
+        _ref = [statistics.median([c[i] for c in px]) for i in range(3)]
+        _rs = max(sum(_ref), 1.0)
+        _ref = [v / _rs for v in _ref]
+        _mesma = [c for c in s if sum(c) > 30 and _sat(c) > 35
+                  and sum(abs(c[i] / sum(c) - _ref[i])
+                          for i in range(3)) < 0.16]
+        if len(_mesma) > len(px):
+            px = _mesma
     if bright and not _fringe and len(px) >= 12:
         # rodada 27: a mediana do bucket ainda e o lado sombreado
         # (gradiente de sombra na foto); a cor da tinta e o lado
         # iluminado -- mediana dos 45% mais claros do bucket.
-        lit = sorted(px, key=luminance)[int(len(px) * 0.55):]
-        rgb = [(statistics.median([c[i] for c in px])
-                + statistics.median([c[i] for c in lit])) / 2
-               for i in range(3)]
+        # rodada 171: gradiente de sombra forte (metade da peca a
+        # 45% da luz) ainda puxava a media pra baixo (erro 22-60);
+        # a tinta e o quarto mais claro do bucket, com a mediana
+        # geral segurando 35% pra nao estourar em foto limpa.
+        lit = sorted(px, key=luminance)[int(len(px) * 0.75):]
+        _med = [statistics.median([c[i] for c in px]) for i in range(3)]
+        _lit = [statistics.median([c[i] for c in lit]) for i in range(3)]
+        # gradiente forte (sombra de verdade): a tinta e o lado
+        # claro; foto limpa: mistura contida nao estoura
+        _w = 0.85 if luminance(_lit) > 1.20 * max(luminance(_med), 1) \
+            else 0.65
+        rgb = [(1 - _w) * _med[i] + _w * _lit[i] for i in range(3)]
     else:
         rgb = [statistics.median([c[i] for c in px]) for i in range(3)]
     # rodada 27: balanco de branco leve -- luz colorida (quente/
@@ -2379,22 +2513,66 @@ def _pattern(col, nx, ny):
         return sum(1 for a,b in zip(v,v[1:]) if color_dist(a,b)>72)
     rt, ct = transitions(rows), transitions(cols)
     allc=[col[y][x] for y in range(ny) for x in range(nx) if col[y][x]]
-    if not allc: return "liso", None, 0.0
+    if not allc: return "liso", None, 0.0, {}
     buckets=Counter((r//40,g//40,b//40) for r,g,b in allc).most_common(4)
-    accent=None; accent_frac=0.0
+    accent=None; accent_frac=0.0; geo={}
     if len(buckets)>1:
         (br,bg,bb),n=buckets[1]
-        accent=(br*40+20,bg*40+20,bb*40+20); accent_frac=n/len(allc)
+        # rodada 173: cor do acento = mediana dos pixels reais do
+        # bucket, nao o centro quantizado (erro de ate 20/canal)
+        _px=[c for c in allc if (c[0]//40,c[1]//40,c[2]//40)==(br,bg,bb)]
+        accent=tuple(statistics.median([c[i] for c in _px])
+                     for i in range(3))
+        accent_frac=n/len(allc)
     top,bottom=rows[2],rows[-3]
     if rt>=3 and rt>ct+1:
-        return "listras_h", accent, round(min(1,rt/6),2)
+        return "listras_h", accent, round(min(1,rt/6),2), geo
     if ct>=3 and ct>rt+1:
-        return "listras_v", accent, round(min(1,ct/6),2)
+        return "listras_v", accent, round(min(1,ct/6),2), geo
     if top and bottom and color_dist(top,bottom)>105 and rt<=2:
-        return "dois_tons", bottom, 0.8
+        # rodada 173: onde a cor de baixo comeca (linha da
+        # transicao) -- o builder pintava sempre os 22% de baixo
+        _split=0.78
+        for i in range(1,12):
+            if rows[i] and color_dist(rows[i],bottom)<60 \
+                    and color_dist(rows[i],top)>72:
+                _split=i/12; break
+        geo["split_y"]=round(_split,3)
+        return "dois_tons", bottom, 0.8, geo
     if accent and 0.07<=accent_frac<=0.38 and rt<=2 and ct<=2:
-        return "manchas", accent, round(accent_frac*2.2,2)
-    return "liso", accent, 0.0
+        # rodada 173: posicao/tamanho das manchas (celulas 12x12
+        # com acento agrupadas) em vez das 5 fixas do molde
+        _cel=[[0]*12 for _ in range(12)]
+        for y in range(ny):
+            for x in range(nx):
+                c=col[y][x]
+                if c and color_dist(c,accent)<72:
+                    _cel[min(11,y*12//ny)][min(11,x*12//nx)]+=1
+        _lim=max(4,0.18*max(max(r) for r in _cel))
+        _vist=[[False]*12 for _ in range(12)]; _spots=[]
+        for gy in range(12):
+            for gx in range(12):
+                if _cel[gy][gx]<_lim or _vist[gy][gx]: continue
+                _pilha=[(gy,gx)]; _vist[gy][gx]=True; _comp=[]
+                while _pilha:
+                    cy,cx=_pilha.pop(); _comp.append((cy,cx))
+                    for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
+                        uy,ux=cy+dy,cx+dx
+                        if 0<=uy<12 and 0<=ux<12 and not _vist[uy][ux] \
+                                and _cel[uy][ux]>=_lim:
+                            _vist[uy][ux]=True; _pilha.append((uy,ux))
+                _tot=sum(_cel[cy][cx] for cy,cx in _comp)
+                _spots.append({
+                    "fx":round(sum((cx+0.5)/12*_cel[cy][cx]
+                                   for cy,cx in _comp)/_tot,3),
+                    "fy":round(sum((cy+0.5)/12*_cel[cy][cx]
+                                   for cy,cx in _comp)/_tot,3),
+                    "tam":round(min(0.22,max(0.05,
+                        (_tot/max(len(allc),1))**0.5*0.55)),3)})
+        _spots.sort(key=lambda d:-d["tam"])
+        if _spots: geo["manchas"]=_spots[:6]
+        return "manchas", accent, round(accent_frac*2.2,2), geo
+    return "liso", accent, 0.0, geo
 
 
 def _subtype(tipo, m, det, fg, nx, ny):
@@ -3104,7 +3282,7 @@ def measure(img, tipo, dom):
         # solid dog; inside the flank, tiger stripes are vertical
         # bands and a cream belly reads as two-tone
         _sub=[row[int(0.08*nx):int(0.80*nx)] for row in col[int(0.16*ny):int(0.74*ny)]]
-        _pad,_pad_cor,_pad_int=_pattern(_sub,len(_sub[0]),len(_sub))
+        _pad,_pad_cor,_pad_int,_pad_geo=_pattern(_sub,len(_sub[0]),len(_sub))
         if _pad=="listras_h": _pad="dois_tons"
         # thin dark stripes (tiger) vanish in column medians; count
         # dark-fraction column transitions inside the flank instead
@@ -3121,14 +3299,24 @@ def measure(img, tipo, dom):
                 _b=Counter((r//32,g//32,b//32) for r,g,b in _dark).most_common(1)[0][0]
                 _pad_cor=tuple(c*32+16 for c in _b)
     else:
-        _pad,_pad_cor,_pad_int=_pattern(col,nx,ny)
+        _pad,_pad_cor,_pad_int,_pad_geo=_pattern(col,nx,ny)
     # rodada 94: grafismo nao se aplica as categorias 92 (tiras
     # do chinelo liam listras_h, monitor+torre dois_tons) e os
     # builders delas nao usam padrao_flancos
     if tipo in ("piano", "computador", "impressora", "chinelo",
-                "submarino", "esteira"):
-        _pad, _pad_cor, _pad_int = "liso", None, 0.0
+                "submarino", "esteira",
+                # rodada 131
+                "trator", "empilhadeira",
+                "escavadeira", "guindaste",
+                "tanque_guerra", "canhao",
+                "dragao", "unicornio",
+                "balao", "paraquedas",
+                "prancha_surf", "caiaque", "jetski",
+                "espada", "escudo", "machado", "picareta",
+                "satelite", "telescopio", "globo"):
+        _pad, _pad_cor, _pad_int, _pad_geo = "liso", None, 0.0, {}
     det["padrao"]=_pad; det["padrao_intensidade"]=_pad_int
+    if _pad_geo: det["padrao_geo"]=_pad_geo  # rodada 173
     # repeated dark windows in the upper band (bus/train subtype)
     _cd=[]
     for gx in range(nx):
@@ -3511,6 +3699,19 @@ def measure(img, tipo, dom):
     elif tipo in ("impressora",):
         pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,bright,dom[0],bright=True)
         pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,saturated,dom[2],bright=True)
+    elif tipo in ("trator", "empilhadeira", "escavadeira",
+                  "guindaste", "tanque_guerra", "canhao",
+                  "dragao", "unicornio",
+                  "balao", "paraquedas",
+                  "prancha_surf", "caiaque", "jetski",
+                  "espada", "escudo", "machado", "picareta",
+                  "satelite", "telescopio", "globo"):
+        # rodada 131: corpo saturado dominante; acento = segunda
+        # cor saturada (aro/faixa); vidro escuro da cabine
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.15,0.9,saturated,dom[0],bright=True)
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.3,0.95,saturated,dom[2],bright=True)
+        pecas["vidro"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.6,
+                                    lambda c: luminance(c)<110,[0.02,0.05,0.09])
     elif tipo=="quadro":
         pecas["corpo"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.18,saturated,dom[0],bright=True)
     if "vidro" in pecas:
@@ -3589,12 +3790,30 @@ def measure(img, tipo, dom):
             _den=sum((x-_mx)**2 for x in _xs)
             _slope=sum((x-_mx)*(y-_my) for x,y in _pts)/_den if _den>0.01 else 0.0
             _larg=max(_xs)-min(_xs)
+            # rodada 172: quantas faixas e onde (perfil de linhas
+            # do acento) -- o builder desenhava sempre 3 faixas
+            # espacadas igual, mesmo com 1 faixa fina ou 5 listras
+            _linhas={}
+            for _qx,_qy in _pts:
+                _linhas[int(_qy*ny)]=_linhas.get(int(_qy*ny),0)+1
+            _pico=max(_linhas.values()) if _linhas else 0
+            _faixas=[]; _atual=[]
+            for _ry in range(ny):
+                if _linhas.get(_ry,0) >= max(3,0.35*_pico):
+                    _atual.append(_ry)
+                elif _atual:
+                    _faixas.append(_atual); _atual=[]
+            if _atual: _faixas.append(_atual)
+            _faixas=[f for f in _faixas if len(f)>=2]
+            _fy=[round((f[0]+f[-1])/2/ny,3) for f in _faixas][:6]
             det["grafismo_geo"]={
+                "n_faixas":len(_fy),"faixas_y":_fy,
                 "cx":round(_cx,3),"cy":round(_cy,3),
                 "largura":round(_larg,3),
                 "altura":round(max(_ys)-min(_ys),3),
                 "inclinacao":round(max(-0.8,min(0.8,_slope)),3),
                 "espessura":round(len(_pts)/(nx*ny)/max(_larg,0.05),3),
+                "espessura_faixa":round(len(_pts)/(nx*ny)/max(_larg,0.05)/max(len(_fy),1),3),
                 "frac":round(len(_pts)/(nx*ny),3)}
     det["subtipo"]=_subtype(tipo,m,det,fg,nx,ny)
     # rodada 27: exposicao -- foto em contraluz/escura escurece
@@ -4020,7 +4239,10 @@ def main():
     if tipo in ("tv", "celular", "notebook", "microondas",
                 "garrafa", "caneca", "mochila", "mala",
                 "quadro", "livro", "camera", "panela",
-                "maquina_lavar", "cadeira_gamer"):
+                "maquina_lavar", "cadeira_gamer",
+                # rodada 174: estampa do sofa/cadeira, desenho da
+                # prancha e brasao do escudo tambem vem da foto
+                "sofa", "cadeira", "prancha_surf", "escudo"):
         try:
             import base64 as _b64, io as _io
             _crop = img.im.crop((int(img.left + img.w * 0.14),

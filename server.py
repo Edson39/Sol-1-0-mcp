@@ -136,6 +136,27 @@ CATEGORIAS = {
     "chinelo": "par de chinelos (sola e tiras)",
     "submarino": "submarino (torre, periscopio, helice)",
     "esteira": "esteira de academia (lona e console)",
+    # rodadas 131-139: 20 categorias novas (101 no total)
+    "trator": "trator agricola (rodas traseiras grandes)",
+    "empilhadeira": "empilhadeira (torre e garfos que sobem)",
+    "escavadeira": "escavadeira (lanca e cacamba articuladas)",
+    "guindaste": "guindaste (lanca, cabo e gancho)",
+    "tanque_guerra": "tanque de guerra (torre e canhao)",
+    "canhao": "canhao de artilharia",
+    "dragao": "dragao (asas, cauda e chifres)",
+    "unicornio": "unicornio (chifre e crina)",
+    "balao": "balao de ar quente (cesto e queimador)",
+    "paraquedas": "paraquedista com paraquedas aberto",
+    "prancha_surf": "prancha de surf em pe (desenho da foto)",
+    "caiaque": "caiaque com remo",
+    "jetski": "jetski",
+    "espada": "espada (lamina, guarda e cabo)",
+    "escudo": "escudo medieval (brasao da foto)",
+    "machado": "machado de batalha",
+    "picareta": "picareta",
+    "satelite": "satelite (paineis solares)",
+    "telescopio": "telescopio em tripe",
+    "globo": "globo terrestre em suporte (gira, animacao)",
 }
 
 # palavras-chave (sem acento) -> categoria, para pedido so por texto
@@ -234,6 +255,21 @@ PALAVRAS = [
     ("chinelo", ["chinelo", "sandalia", "havaianas"]),
     ("submarino", ["submarino"]),
     ("esteira", ["esteira de academia", "esteira"]),
+    # rodadas 131-139 por texto
+    ("trator", ["trator"]), ("empilhadeira", ["empilhadeira"]),
+    ("escavadeira", ["escavadeira", "retroescavadeira"]),
+    ("guindaste", ["guindaste", "grua"]),
+    ("tanque_guerra", ["tanque de guerra", "blindado"]),
+    ("canhao", ["canhao de artilharia", "canhao"]),
+    ("dragao", ["dragao"]), ("unicornio", ["unicornio"]),
+    ("balao", ["balao de ar quente", "balao"]),
+    ("paraquedas", ["paraquedas", "paraquedista"]),
+    ("prancha_surf", ["prancha de surf", "prancha"]),
+    ("caiaque", ["caiaque", "canoa"]), ("jetski", ["jetski", "jet ski"]),
+    ("espada", ["espada", "katana"]), ("escudo", ["escudo medieval", "escudo"]),
+    ("machado", ["machado"]), ("picareta", ["picareta"]),
+    ("satelite", ["satelite"]), ("telescopio", ["telescopio"]),
+    ("globo", ["globo terrestre", "globo"]),
 ]
 SUBTIPOS_TEXTO = ["monitor", "side_by_side", "picape", "esportivo", "suv", "hatch", "onibus", "caca",
                   "lancha", "veleiro", "sobrado", "ave", "peixe", "cavalo",
@@ -636,28 +672,45 @@ def gerar(imagem_b64, descricao, categoria):
             except Exception:
                 pass
 
+    # pessoa: base corporal e o PADRAO (rodada 158; credito
+    # CC-BY-4.0 de Wawan Ngawi/theba5tard no README e nos
+    # metadados do .glb); humano-base antigo e o fallback.
+    comandos = []
     if tipo == "humano":
-        cmd = [BLENDER, "-b", "--factory-startup", "-noaudio",
-               "--python", os.path.join(PIPELINE, "personalizar_humano.py"),
-               "--", os.path.join(PIPELINE, "humano-base.glb"),
-               glb, cores_path, previa]
-        if cut_path:
-            cmd.append(cut_path)
+        for _base in ("humano-base-corporal.glb", "humano-base.glb"):
+            _bp = os.path.join(PIPELINE, _base)
+            if not os.path.exists(_bp):
+                continue
+            _cmd = [BLENDER, "-b", "--factory-startup", "-noaudio",
+                    "--python",
+                    os.path.join(PIPELINE, "personalizar_humano.py"),
+                    "--", _bp, glb, cores_path, previa]
+            if cut_path:
+                _cmd.append(cut_path)
+            comandos.append(_cmd)
     else:
-        cmd = [BLENDER, "-b", "--factory-startup", "-noaudio",
-               "--python", os.path.join(PIPELINE, "montar_objeto.py"),
-               "--", cores_path, glb, previa]
+        comandos = [[BLENDER, "-b", "--factory-startup", "-noaudio",
+                     "--python",
+                     os.path.join(PIPELINE, "montar_objeto.py"),
+                     "--", cores_path, glb, previa]]
 
-    # 1a tentativa: modelo + previa leve. O pipeline exporta o
-    # .glb ANTES da previa, entao mesmo se a previa estourar o
-    # teto de RAM o arquivo ja existe e e entregue.
-    # 2a tentativa (so se nao saiu .glb): sem previa nenhuma.
+    # Modo leve (rodada 175): modelo+previa no mesmo processo
+    # passava do teto de 420MB (pico 427-560MB medidos com o
+    # pipeline de 101 categorias). Gera SEM previa (cabe) e a
+    # previa sai depois, do .glb, em processo separado.
+    # Fora do leve: modelo + previa, retry sem previa.
+    # Pessoa: se a base corporal falhar, tenta a antiga.
     ultimo = None
-    for extra in ({}, {"SOL_NO_PREVIEW": "1"}):
-        try:
-            _run(cmd, timeout=300, env=_env_leve(extra))
-        except Exception as e:
-            ultimo = e
+    _extras = ({"SOL_NO_PREVIEW": "1"},) if LIGHT else \
+        ({}, {"SOL_NO_PREVIEW": "1"})
+    for cmd in comandos:
+        for extra in _extras:
+            try:
+                _run(cmd, timeout=300, env=_env_leve(extra))
+            except Exception as e:
+                ultimo = e
+            if _glb_valido(glb):
+                break
         if _glb_valido(glb):
             break
     if not _glb_valido(glb):
@@ -665,6 +718,19 @@ def gerar(imagem_b64, descricao, categoria):
             f"nao consegui gerar o modelo ({ultimo}). Tente de "
             f"novo ou mande uma imagem menor/mais simples.")
     previa_ok = os.path.exists(previa) and os.path.getsize(previa) > 1000
+    if not previa_ok and LIGHT:
+        # previa real do .glb em processo separado (teto de RAM
+        # proprio); estourar aqui nao perde o modelo
+        try:
+            _run([BLENDER, "-b", "--factory-startup", "-noaudio",
+                  "--python",
+                  os.path.join(PIPELINE, "previa_glb.py"),
+                  "--", glb, previa],
+                 timeout=180, env=_env_leve())
+        except Exception:
+            pass
+        previa_ok = os.path.exists(previa) \
+            and os.path.getsize(previa) > 1000
     if not previa_ok:
         previa_ok = _previa_simples(previa, tipo)
     elif LIGHT:
@@ -697,7 +763,7 @@ TOOLS = [
         "description": (
             "Gera um modelo 3D (.glb) + imagem de previa a partir de uma "
             "imagem (base64) e/ou descricao de texto. Com imagem, o Sol "
-            "identifica o que e (81 categorias: pessoa, carro, moto, "
+            "identifica o que e (101 categorias: pessoa, carro, moto, "
             "animal, aviao, barco, robo, casa, caminhao, trem, "
             "helicoptero, foguete, tenis etc.), analisa cores/proporcoes "
             "daquela foto e monta o modelo o mais fiel possivel. "
@@ -737,7 +803,7 @@ TOOLS = [
     },
     {
         "name": "listar_categorias",
-        "description": "Lista as 81 categorias que o gerador Sol 1.0 sabe "
+        "description": "Lista as 101 categorias que o gerador Sol 1.0 sabe "
                        "fazer, com subtipos.",
         "inputSchema": {"type": "object", "properties": {}},
     },

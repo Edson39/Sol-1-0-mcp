@@ -134,7 +134,7 @@ def _cube_geo():
 
 def _cyl_geo(radius, depth, r2, verts_n):
     if LIGHT:
-        verts_n = min(verts_n, 16)
+        verts_n = min(verts_n, 12)
     """Cylinder/cone along Z, capped. r2 = top radius (0 = cone tip)."""
     verts, faces, uvs = [], [], []
     hz = depth / 2
@@ -176,7 +176,7 @@ def _cyl_geo(radius, depth, r2, verts_n):
 
 def _sphere_geo(segments=20, rings=10, power=None):
     if LIGHT:
-        segments, rings = min(segments, 18), min(rings, 10)
+        segments, rings = min(segments, 14), min(rings, 8)
     verts, faces, uvs = [], [], []
     for ri in range(rings + 1):
         phi = math.pi * ri / rings
@@ -201,7 +201,7 @@ def _sphere_geo(segments=20, rings=10, power=None):
 
 def _torus_geo(major, minor, major_seg=28, minor_seg=8):
     if LIGHT:
-        major_seg, minor_seg = min(major_seg, 24), min(minor_seg, 8)
+        major_seg, minor_seg = min(major_seg, 18), min(minor_seg, 6)
     verts, faces, uvs = [], [], []
     for i in range(major_seg):
         a = 2 * math.pi * i / major_seg

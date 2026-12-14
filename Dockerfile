@@ -33,12 +33,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server.py .
 COPY pipeline/ pipeline/
-# Binarios nao vao no git (push so aceita texto): humano-base.glb vem em
+# Binarios nao vao no git (push so aceita texto): as bases humanas vem em
 # base64 e o u2netp.onnx e baixado da release oficial do rembg.
-RUN python -c "import base64,pathlib; p=pathlib.Path('pipeline/humano-base.glb.b64'); pathlib.Path('pipeline/humano-base.glb').write_bytes(base64.b64decode(p.read_text()))" \
+RUN python -c "import base64,pathlib; [pathlib.Path('pipeline/'+n).write_bytes(base64.b64decode(pathlib.Path('pipeline/'+n+'.b64').read_text())) for n in ('humano-base.glb','humano-base-corporal.glb')]" \
     && mkdir -p models/u2netp \
     && python -c "import urllib.request; urllib.request.urlretrieve('https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx','models/u2netp/u2netp.onnx')" \
-    && ls -lh pipeline/humano-base.glb models/u2netp/u2netp.onnx
+    && ls -lh pipeline/humano-base.glb pipeline/humano-base-corporal.glb models/u2netp/u2netp.onnx
 
 # Render injeta $PORT; 8000 e o padrao local
 EXPOSE 8000

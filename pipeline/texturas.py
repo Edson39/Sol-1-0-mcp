@@ -22,7 +22,7 @@ import numpy as np
 
 # Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB).
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
-_SIZE = 64 if LIGHT else 160
+_SIZE = 32 if LIGHT else 160
 _cache = {}
 
 
@@ -257,6 +257,8 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
     rgb = tuple(float(c) for c in rgb[:3])
     key = (kind, tuple(round(c, 3) for c in rgb), round(repeat, 2))
     m = bpy.data.materials.new(name)
+    if LIGHT:  # previa workbench (modo leve) le o diffuse_color
+        m.diffuse_color = (*rgb, 1)
     m.use_nodes = True
     nt = m.node_tree
     bsdf = nt.nodes["Principled BSDF"]
@@ -305,7 +307,9 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
         tag = f"{kind}_{abs(hash(key)) % 99999}"
         base_img = _make_image(f"tex_{tag}", base, "sRGB")
         normal_img = None
-        if kind in _NORMAL_KINDS:
+        # modo leve (rodada 175): sem normal/rough -- cada mapa e
+        # uma imagem a mais na RAM do Render free e no .glb
+        if kind in _NORMAL_KINDS and not LIGHT:
             nstr = {"fur": 0.7, "hair": 0.9, "wood": 1.2, "leaf": 1.2}.get(kind, 2.0)
             normal_img = _make_image(f"nrm_{tag}",
                                      _normal_map(height, nstr), "Non-Color")
@@ -323,7 +327,7 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
     nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
     nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
 
-    if kind in _ROUGH_KINDS:
+    if kind in _ROUGH_KINDS and not LIGHT:
         _rk = (kind, round(float(rough), 2))
         if _rk not in _rough_cache:
             _sh, _ht = _pattern(kind)
