@@ -19,11 +19,8 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
-MODELS = os.environ.get(
-    "SOL_MODELS_DIR",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                 "models"))
-# Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB).
+MODELS = os.path.expanduser("~/.rembg/models")
+# Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB)
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 MAX_SIZE = 640 if LIGHT else 1024
 
@@ -37,32 +34,15 @@ def _session(model):
     second isnet run each reloaded the model for identical results."""
     if model not in _sessions:
         path = os.path.join(MODELS, model, f"{model}.onnx")
-        if not os.path.exists(path) and model != "u2netp":
-            # Render free: isnet nao vai no pacote; segunda opiniao
-            # roda com o u2netp leve mesmo.
-            print(f"modelo {model} ausente, usando u2netp")
-            model = "u2netp"
-            path = os.path.join(MODELS, model, f"{model}.onnx")
-            if model in _sessions:
-                return _sessions[model]
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 1 if LIGHT else (os.cpu_count() or 4)
+        opts.intra_op_num_threads = os.cpu_count() or 4
         opts.inter_op_num_threads = 1
-        if LIGHT:
-            opts.enable_cpu_mem_arena = False
-            opts.enable_mem_pattern = False
-            opts.graph_optimization_level = \
-                ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
         _sessions[model] = ort.InferenceSession(
             path, sess_options=opts, providers=["CPUExecutionProvider"])
     return _sessions[model]
 
 
 def _mask(img, model, size, mean, std):
-    if LIGHT and model != "u2netp" and not os.path.exists(
-            os.path.join(MODELS, model, f"{model}.onnx")):
-        model, size = "u2netp", 320
-        mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
     sess = _session(model)
     im = img.resize((size, size), Image.Resampling.LANCZOS)
     pixels = np.asarray(im)
@@ -547,7 +527,36 @@ def _flat_inset_trim(crop, mask_crop=None):
 
 def main():
     src, dst = sys.argv[1], sys.argv[2]
-    img = Image.open(src).convert("RGB")
+    # rodada 182 (foto extrema nunca quebra): corrompida nao
+    # derruba mais o pedido -- sai recorte placeholder e o
+    # extrair_cores entrega objeto generico com motivo legivel.
+    # EXIF de rotacao e aplicado (foto de celular deitada vinha
+    # deitada pro modelo), transparente compoe sobre branco
+    # (convert RGB puro virava fundo preto e sujeito escuro
+    # sumia), gigante reduz ANTES de qualquer conta (o
+    # gradiente rodava na foto cheia) e teto de pixels barra
+    # bomba de descompressao.
+    Image.MAX_IMAGE_PIXELS = 80_000_000
+    try:
+        from PIL import ImageOps
+        _raw = Image.open(src)
+        _raw.draft("RGB", (2048, 2048))  # jpeg gigante: decode menor
+        _raw = ImageOps.exif_transpose(_raw)
+        if _raw.mode in ("RGBA", "LA", "PA") or (
+                _raw.mode == "P" and "transparency" in _raw.info):
+            _rgba = _raw.convert("RGBA")
+            _fundo = Image.new("RGBA", _rgba.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(_fundo, _rgba).convert("RGB")
+        else:
+            img = _raw.convert("RGB")
+        img.load()
+    except Exception as e:
+        print(f"RECORTE_FALLBACK imagem ilegivel ({type(e).__name__})")
+        _ph = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+        _ph.save(dst, compress_level=1)
+        return
+    if max(img.size) > MAX_SIZE:
+        img.thumbnail((MAX_SIZE, MAX_SIZE), Image.Resampling.LANCZOS)
     # rodada 42: foto borrada/minuscula -- unsharp leve SO quando
     # nao ha nenhuma borda nitida na imagem (p99 do gradiente
     # < 20). O unsharp da rodada 39 disparava por gradiente medio

@@ -208,6 +208,15 @@ elif tipo in ("cadeira", "guitarra", "barco"):
     _k = "wood" if _material == "madeira" else _kind_mat
     _kinds = {"principal": _k, "secundaria": _k, "detalhe": _k,
               "extra": "plastic", "topo": _k, "meio": _k, "base": _k}
+elif tipo in ("bau", "barril"):
+    # rodada 194: madeira de verdade na textura, metal no acento
+    _kinds = {"principal": "wood", "secundaria": "wood",
+              "detalhe": "metal", "extra": "metal",
+              "topo": "wood", "meio": "wood", "base": "wood"}
+elif tipo in ("semaforo", "hidrante"):
+    _kinds = {"principal": "paint", "secundaria": "paint",
+              "detalhe": "metal", "extra": "paint",
+              "topo": "paint", "meio": "paint", "base": "paint"}
 else:  # objeto generico: follow the detected material
     _kinds = {"principal": _kind_mat, "secundaria": _kind_mat,
               "detalhe": _kind_mat, "extra": "plastic",
@@ -251,6 +260,10 @@ PEC = COLORS.get("pecas", {}) or {}
 DET = COLORS.get("detalhes", {}) or {}
 SUB = COLORS.get("subtipo") or DET.get("subtipo") or "padrao"
 PADRAO = DET.get("padrao", "liso")
+# rodada 176: acabamento da foto quando a IA nao opinou
+if not _acab and DET.get("acabamento_foto") in ("brilhante", "fosco"):
+    _acab = DET["acabamento_foto"]
+    print("MATERIAL176 acabamento_foto", _acab)
 # rodada 102: contagens da IA de visao (detalhes.contagens)
 CONT = DET.get("contagens") or {}
 
@@ -429,8 +442,13 @@ def padrao_flancos(x0, x1, y, z0, z1):
                 box("PadraoListra", ((x0 + x1) / 2, sy, z),
                     ((x1 - x0) / 2, 0.012, (z1 - z0) * 0.055 * _esp), PADRAO_M, 0.006)
         elif PADRAO == "listras_v":
-            for i in range(5):
-                x = x0 + (x1 - x0) * (0.12 + 0.19 * i)
+            # rodada 178: listras onde estao na foto (faixas_x)
+            _fx = (DET.get("padrao_geo") or {}).get("faixas_x") or []
+            _pos = [clamp(v, 0.05, 0.95) for v in _fx[:10]] \
+                if _fx else [0.12 + 0.19 * i for i in range(5)]
+            print("PADRAO178 listras_v", len(_pos), bool(_fx))
+            for _fv in _pos:
+                x = x0 + (x1 - x0) * _fv
                 box("PadraoListraV", (x, sy, (z0 + z1) / 2),
                     ((x1 - x0) * 0.035, 0.012, (z1 - z0) / 2), PADRAO_M, 0.006)
         elif PADRAO == "manchas":
@@ -1799,8 +1817,10 @@ def build_animal():
                    (0.075, 0.052, 0.075), orelha_m, segments=14,
                    rings=10)
     # manchas already modelled as coat spots above; the generic
-    # flank spots in the light accent colour read as pink blobs
-    if PADRAO != "manchas":
+    # flank spots in the light accent colour read as pink blobs.
+    # rodada 178: listras_v tambem (dorso ja desenha; flanco
+    # duplicava como barras penduradas abaixo da barriga)
+    if PADRAO not in ("manchas", "listras_v"):
         padrao_flancos(-0.52 * lx, 0.48 * lx, 0.278, bz - 0.22, bz + 0.24)
     if SUB == "felino":
         for sy in (0.16, -0.16):  # whiskers
@@ -1852,15 +1872,19 @@ def build_animal():
     if PADRAO == "listras_v":
         # rodada 85: numero de listras segue a intensidade medida
         _n_listras = 4 + int(round(_pad_int * 4))
-        print("PADRAO_ANIMAL listras_v", _n_listras,
-              "intensidade", _pad_int)
-        for i in range(_n_listras):
-            _sx = (-0.42 + i * (0.85 / max(1, _n_listras - 1))) * lx
+        # rodada 178: posicoes medidas (faixas_x do flanco)
+        _fx = (DET.get("padrao_geo") or {}).get("faixas_x") or []
+        _sxs = [(-0.46 + clamp(v, 0.03, 0.97) * 0.92) * lx
+                for v in _fx[:10]] if _fx else \
+            [(-0.42 + i * (0.85 / max(1, _n_listras - 1))) * lx
+             for i in range(_n_listras)]
+        print("PADRAO178 animal listras_v", len(_sxs), bool(_fx))
+        for _sx in _sxs:
             # fina e afundada: grossa lia como arreio na previa
             poly_tube("ListraDorsoAnimal",
-                      [(_sx, -0.245, bz + 0.08), (_sx - 0.03, -0.13, bz + 0.235),
-                       (_sx - 0.04, 0, bz + 0.265), (_sx - 0.03, 0.13, bz + 0.235),
-                       (_sx, 0.245, bz + 0.08)], 0.009 + 0.006 * _pad_int,
+                      [(_sx, -0.262, bz + 0.01), (_sx - 0.03, -0.15, bz + 0.22),
+                       (_sx - 0.04, 0, bz + 0.265), (_sx - 0.03, 0.15, bz + 0.22),
+                       (_sx, 0.262, bz + 0.01)], 0.014 + 0.008 * _pad_int,
                       PADRAO_M)
         for sx in (0.38 * lx, -0.38 * lx):
             for sy in (0.20, -0.20):
@@ -1908,12 +1932,19 @@ def build_animal():
                     0.18 * leg, barriga_m, r2=0.047)
         print("ANIMAL161 dois_tons mascara/peito/meias")
     if PADRAO == "listras_h":
-        for _i, _sx in enumerate((-0.30, 0.0, 0.30)):
+        # rodada 178: aneis pelo numero de faixas da foto
+        _n_aneis = int((DET.get("grafismo_geo") or {}).get(
+            "n_faixas") or 3)
+        _n_aneis = max(1, min(6, _n_aneis))
+        _pos_aneis = [(-0.36 + 0.72 * i / max(1, _n_aneis - 1))
+                      if _n_aneis > 1 else 0.0
+                      for i in range(_n_aneis)]
+        for _sx in _pos_aneis:
             _anel = torus("ListraCorpoAnimal", (_sx * lx, 0, bz),
                           0.285, 0.013, PADRAO_M,
                           (0, math.radians(90), 0), major_seg=24,
                           minor_seg=6)
-        print("ANIMAL161 listras_h aneis 3")
+        print("PADRAO178 animal listras_h aneis", _n_aneis)
     if COLORS.get("roupa_pet"):
         _roupa_m = mat("RoupaPetCor",
                        tuple(COLORS.get("roupa_pet_cor")
@@ -6742,6 +6773,10 @@ def build_estante():
 def build_cama():
     madeira_m = pmat("CamaCor", "madeira", "wood", PRINCIPAL, 0.65)
     colcha_m = pmat("ColchaCamaCor", "colcha", "fabric", EXTRA, 0.9)
+    _foto_cama = _tela_foto_mat(0.0)  # rodada 179: estampa da colcha
+    if _foto_cama:
+        colcha_m = _foto_cama
+        print("TEXTURA179 cama colcha")
     lencol_m = pmat("LencolCamaCor", "lencol", "fabric", BRANCO, 0.9)
     travesseiro_m = pmat("TravesseiroCamaCor", "travesseiro", "fabric", BRANCO, 0.95)
     casal = SUB == "casal"
@@ -6952,7 +6987,9 @@ _ESCALA_M = {
     "carro": ("x", 4.4), "moto": ("x", 2.1), "bicicleta": ("x", 1.75),
     "caminhao": ("x", 7.5), "trem": ("z", 4.2), "aviao": ("x", 37.0),
     "helicoptero": ("x", 12.0), "drone": ("x", 0.9), "barco": ("x", 6.0),
-    "navio": ("x", 95.0),  # rodada 157: comprimento manda "dinossauro": ("x", 8.0), "sofa": ("x", 2.2),
+    "navio": ("x", 95.0),  # rodada 157: comprimento manda
+    # rodada 198: comentario acima engolia dinossauro/sofa
+    "dinossauro": ("x", 8.0), "sofa": ("x", 2.2),
     "tenis": ("x", 0.29), "controle": ("x", 0.16), "tv": ("x", 1.23),
     "notebook": ("x", 0.36), "teclado": ("x", 0.45), "hamburguer": ("x", 0.16),
     "casa": ("z", 5.5), "predio": ("z", 30.0), "castelo": ("z", 18.0),
@@ -7005,6 +7042,10 @@ _ESCALA_M = {
     # rodada 139
     "satelite": ("x", 4.0), "telescopio": ("z", 1.3),
     "globo": ("z", 0.42),
+    # rodada 191
+    "bau": ("x", 0.85), "barril": ("z", 0.90),
+    # rodada 192
+    "semaforo": ("z", 3.20), "hidrante": ("z", 0.75),
 }
 if tipo == "carro" and SUB in ("van", "ambulancia"):
     _ESCALA_M["carro"] = ("x", 5.2)  # rodada 137
@@ -7611,6 +7652,10 @@ def build_caneca():
 # oculos/chapeu) ----
 def build_guarda_chuva():
     copa_m = pmat("GuardaChuvaCor", "corpo", "fabric", PRINCIPAL, 0.75)
+    _foto_gc = _tela_foto_mat(0.0)  # rodada 179: estampa da copa
+    if _foto_gc:
+        copa_m = _foto_gc
+        print("TEXTURA179 guarda_chuva copa")
     # copa: cone achatado com gomos (esferas achatadas em volta)
     cyl("CopaGuardaChuva", (0, 0, 0.98), 0.62, 0.34, copa_m, vertices=28,
         r2=0.06)
@@ -7761,6 +7806,10 @@ def build_oculos():
 
 def build_chapeu():
     copa_m = pmat("ChapeuCor", "corpo", "fabric", PRINCIPAL, 0.8)
+    _foto_ch = _tela_foto_mat(0.0)  # rodada 179: estampa do chapeu
+    if _foto_ch:
+        copa_m = _foto_ch
+        print("TEXTURA179 chapeu copa")
     # aba larga levemente curvada (anel achatado) + copa
     cyl("AbaChapeu", (0, 0, 0.16), 0.52, 0.035, copa_m, vertices=40,
         r2=0.46)
@@ -10610,6 +10659,269 @@ def build_globo():
     sphere("PonteiraEixoGlobo", (-0.15, 0, 1.60), (0.035,) * 3, CROMO,
            segments=12, rings=8)
 
+# ---- rodada 191: bau + barril (lacunas adiadas desde a 140) ----
+def build_bau():
+    corpo_m = pmat("BauCor", "corpo", "wood", PRINCIPAL, 0.62)
+    tampa_m = pmat("TampaBauCor", "tampa", "wood", TOPO, 0.58)
+    metal_m = pmat("MetalBauCor", "acento", "metal", DETALHE, 0.34, 0.8)
+    escuro_m = shade_mat("BauSombraCor", "corpo", 0.62, "wood",
+                         (0.22, 0.11, 0.05), 0.72)
+    # corpo + pes
+    box("CorpoBau", (0, 0, 0.33), (0.60, 0.36, 0.27), corpo_m, 0.025)
+    for sx in (-0.50, 0.50):
+        for sy in (-0.27, 0.27):
+            box("PeBau", (sx, sy, 0.035), (0.07, 0.07, 0.035),
+                escuro_m, 0.012)
+    # tabuas horizontais frente/tras/lados (relevo fino, nao placa)
+    for z in (0.16, 0.33, 0.50):
+        for sy in (-0.365, 0.365):
+            raw_box("TabuaBau", (0, sy, z), (0.585, 0.012, 0.012),
+                    escuro_m)
+        for sx in (-0.605, 0.605):
+            raw_box("TabuaBau", (sx, 0, z), (0.012, 0.345, 0.012),
+                    escuro_m)
+    # tampa abaulada: meio cilindro (metade de baixo dentro do corpo)
+    cyl("TampaBau", (0, 0, 0.60), 0.37, 1.20, tampa_m,
+        (0, math.radians(90), 0), vertices=28)
+    for x in (-0.42, -0.14, 0.14, 0.42):
+        torus("ArcoTampaBau", (x, 0, 0.60), 0.375, 0.014, escuro_m,
+              (0, math.radians(90), 0), major_seg=28, minor_seg=6)
+    # cintas de metal verticais (frente, topo curvo em 3 trechos, tras)
+    for x in (-0.42, 0.42):
+        for sy in (-0.372, 0.372):
+            raw_box("CintaBau", (x, sy, 0.33), (0.045, 0.014, 0.27),
+                    metal_m)
+        for ang in (-55, 0, 55):
+            a = math.radians(ang)
+            raw_box("CintaTampaBau",
+                    (x, -math.sin(a) * 0.378, 0.60 + math.cos(a) * 0.378),
+                    (0.045, 0.16, 0.014), metal_m,
+                    rot=(a, 0, 0))
+        for z in (0.12, 0.33, 0.54):
+            sphere("RebiteBau", (x, -0.390, z), (0.020,) * 3,
+                   CROMO, segments=10, rings=6)
+    # cantoneiras
+    for sx in (-0.585, 0.585):
+        for sy in (-0.345, 0.345):
+            raw_box("CantoneiraBau", (sx, sy, 0.33),
+                    (0.035, 0.035, 0.27), metal_m)
+    # fechadura frontal com cadeado
+    box("FechaduraBau", (0, -0.385, 0.52), (0.11, 0.025, 0.13),
+        metal_m, 0.012)
+    torus("ArcoCadeadoBau", (0, -0.425, 0.50), 0.055, 0.014, CROMO,
+          (0, 0, 0), major_seg=20, minor_seg=6)
+    box("CadeadoBau", (0, -0.435, 0.40), (0.075, 0.030, 0.085),
+        metal_m, 0.015)
+    cyl("BuracoFechaduraBau", (0, -0.468, 0.42), 0.020, 0.012,
+        ESCURA, (math.radians(90), 0, 0), vertices=14)
+    # alcas laterais + dobradicas traseiras
+    for sx in (-0.64, 0.64):
+        torus("AlcaBau", (sx, 0, 0.38), 0.11, 0.018, metal_m,
+              (0, math.radians(90), 0), major_seg=22, minor_seg=6)
+        box("SuporteAlcaBau", (sx * 0.96, 0, 0.47),
+            (0.025, 0.07, 0.05), metal_m, 0.01)
+    for x in (-0.42, 0.42):
+        cyl("DobradicaBau", (x, 0.375, 0.60), 0.035, 0.16,
+            metal_m, (0, math.radians(90), 0), vertices=14)
+    if SUB == "tesouro":
+        # rodada 197: moedas douradas vazando pela fresta da
+        # tampa + pilha no chao + gemas coloridas
+        ouro_m = mat("OuroTesouro", (0.85, 0.58, 0.08), 0.22, 0.9,
+                     "metal", 2.0)
+        for i in range(26):
+            _x = -0.48 + (i % 9) * 0.12 + (0.03 if i > 17 else 0)
+            _y = -0.40 - (i // 9) * 0.07
+            _z = 0.545 - (i // 9) * 0.16
+            cyl("MoedaTesouro", (_x, _y, max(_z, 0.02)), 0.045,
+                0.012, ouro_m,
+                (math.radians(78), 0, i * 0.7), vertices=16)
+        for i, _cor in enumerate(((0.65, 0.03, 0.08),
+                                  (0.03, 0.35, 0.65),
+                                  (0.05, 0.55, 0.20),
+                                  (0.45, 0.10, 0.60))):
+            sphere("GemaTesouro",
+                   (-0.30 + i * 0.20, -0.52, 0.05),
+                   (0.045, 0.045, 0.06),
+                   mat("GemaTesouroCor", _cor, 0.12, 0.0,
+                       "glass", 1.0), segments=10, rings=6)
+
+
+def build_barril():
+    corpo_m = pmat("BarrilCor", "corpo", "wood", PRINCIPAL, 0.66)
+    tampa_m = pmat("TampaBarrilCor", "tampa", "wood", TOPO, 0.60)
+    metal_m = pmat("AroBarrilCor", "acento", "metal", DETALHE, 0.38, 0.75)
+    escuro_m = shade_mat("BarrilSombraCor", "corpo", 0.60, "wood",
+                         (0.20, 0.10, 0.04), 0.75)
+    lathe("CorpoBarril", (0, 0, 0),
+          [(0.001, 0.0), (0.30, 0.0), (0.345, 0.10), (0.375, 0.30),
+           (0.385, 0.50), (0.375, 0.70), (0.345, 0.90),
+           (0.30, 1.0), (0.001, 1.0)],
+          corpo_m, segments=36)
+    # aduelas verticais (sulcos finos ao redor); tambor de metal
+    # (rodada 197) nao tem aduela nem batoque
+    for i in range(0 if SUB == "metal" else 14):
+        a = i * 2 * math.pi / 14
+        for z, r in ((0.22, 0.372), (0.50, 0.390), (0.78, 0.372)):
+            raw_box("AduelaBarril",
+                    (math.cos(a) * r, math.sin(a) * r, z),
+                    (0.010, 0.010, 0.14), escuro_m,
+                    rot=(0, 0, a))
+    # aros de metal + rebites
+    for z, r in ((0.10, 0.355), (0.50, 0.395), (0.90, 0.355)):
+        torus("AroBarril", (0, 0, z), r, 0.026, metal_m,
+              major_seg=40, minor_seg=8)
+        for i in range(8):
+            a = i * math.pi / 4 + 0.2
+            sphere("RebiteBarril",
+                   (math.cos(a) * (r + 0.022),
+                    math.sin(a) * (r + 0.022), z),
+                   (0.018,) * 3, CROMO, segments=10, rings=6)
+    # tampa com tabuas + batoque frontal
+    cyl("TampaBarril", (0, 0, 1.005), 0.295, 0.030, tampa_m,
+        vertices=32)
+    for x in (-0.18, 0.0, 0.18):
+        raw_box("TabuaTampaBarril", (x, 0, 1.022),
+                (0.012, 0.26, 0.006), escuro_m)
+    if SUB == "metal":
+        for _z in (0.28, 0.72):
+            torus("FrisoTambor", (0, 0, _z), 0.392, 0.018,
+                  metal_m, major_seg=40, minor_seg=6)
+        cyl("BocalTambor", (0.16, 0, 1.045), 0.055, 0.05,
+            metal_m, vertices=18)
+        cyl("TampaBocalTambor", (0.16, 0, 1.075), 0.065, 0.025,
+            escuro_m, vertices=18)
+    if SUB != "metal":
+        cyl("BatoqueBarril", (0, -0.392, 0.62), 0.045, 0.035,
+            escuro_m, (math.radians(90), 0, 0), vertices=16)
+        cyl("FuroBatoqueBarril", (0, -0.412, 0.62), 0.022, 0.012,
+            ESCURA, (math.radians(90), 0, 0), vertices=12)
+
+
+
+# ---- rodada 192: semaforo + hidrante (props de rua do jogo) ----
+def build_semaforo():
+    corpo_m = pmat("SemaforoCor", "corpo", "paint", PRINCIPAL, 0.42, 0.15)
+    poste_m = shade_mat("PosteSemaforoCor", "corpo", 0.55, "metal",
+                        (0.10, 0.11, 0.10), 0.45, 0.6)
+    verde_luz = mat("VerdeSemaforo", (0.02, 0.55, 0.12), 0.18, 0.0,
+                    "glass", 1.0)
+    # base + poste
+    lathe("BaseSemaforo", (0, 0, 0),
+          [(0.001, 0.0), (0.30, 0.0), (0.32, 0.06), (0.18, 0.16),
+           (0.11, 0.30), (0.11, 0.42)], poste_m, segments=28)
+    cyl("PosteSemaforo", (0, 0, 1.55), 0.075, 2.30, poste_m,
+        vertices=20)
+    torus("AnelPosteSemaforo", (0, 0, 0.55), 0.085, 0.018, corpo_m,
+          major_seg=24, minor_seg=6)
+    for i in range(6):
+        a = i * math.pi / 3
+        cyl("ParafusoBaseSemaforo",
+            (math.cos(a) * 0.24, math.sin(a) * 0.24, 0.075),
+            0.028, 0.05, CROMO, vertices=6)
+    # caixa das luzes (frente em -Y)
+    _ped = SUB == "pedestre"
+    box("CaixaSemaforo", (0, 0, 2.62), (0.24, 0.17,
+                                        0.44 if _ped else 0.62),
+        corpo_m, 0.045)
+    box("FundoSemaforo", (0, 0.185, 2.62), (0.20, 0.025,
+                                            0.38 if _ped else 0.56),
+        poste_m, 0.02)
+    cyl("SuporteCaixaSemaforo", (0, 0.10, 2.02), 0.055, 0.30,
+        poste_m, (math.radians(35), 0, 0), vertices=14)
+    # rodada 197: pedestre = so vermelho/verde, caixa menor
+    luzes = ((("Vermelha", 2.85, VERMELHO),
+              ("Verde", 2.40, verde_luz))
+             if SUB == "pedestre" else
+             (("Vermelha", 3.02, VERMELHO),
+              ("Amarela", 2.62, AMBAR),
+              ("Verde", 2.22, verde_luz)))
+    for nome, z, lm in luzes:
+        torus("AroLuz" + nome + "Semaforo", (0, -0.175, z), 0.145,
+              0.028, poste_m, (math.radians(90), 0, 0),
+              major_seg=28, minor_seg=8)
+        cyl("Luz" + nome + "Semaforo", (0, -0.180, z), 0.135, 0.045,
+            lm, (math.radians(90), 0, 0), vertices=28)
+        sphere("Lente" + nome + "Semaforo", (0, -0.205, z),
+               (0.125, 0.045, 0.125), lm, segments=24, rings=12)
+        # pala (visor) sobre cada luz
+        box("Pala" + nome + "Semaforo", (0, -0.26, z + 0.16),
+            (0.17, 0.13, 0.018), corpo_m, 0.008,
+            rot=(math.radians(-18), 0, 0))
+        for sx in (-0.16, 0.16):
+            raw_box("LateralPala" + nome + "Semaforo",
+                    (sx, -0.24, z + 0.08), (0.014, 0.11, 0.09),
+                    corpo_m)
+    # botoeira de pedestre + cabo
+    box("BotoeiraSemaforo", (0, -0.13, 1.25), (0.11, 0.055, 0.17),
+        corpo_m, 0.02)
+    cyl("BotaoPedestreSemaforo", (0, -0.19, 1.22), 0.040, 0.03,
+        CROMO, (math.radians(90), 0, 0), vertices=18)
+    cyl("SinalPedestreSemaforo", (0, -0.19, 1.36), 0.045, 0.03,
+        verde_luz, (math.radians(90), 0, 0), vertices=18)
+    poly_tube("CaboSemaforo",
+              [(0.09, 0.06, 2.05), (0.13, 0.09, 1.65),
+               (0.10, 0.07, 1.30)], 0.016, ESCURA)
+
+
+def build_hidrante():
+    corpo_m = pmat("HidranteCor", "corpo", "paint", PRINCIPAL, 0.36, 0.10)
+    tampa_m = pmat("TampaHidranteCor", "tampa", "paint", TOPO, 0.34, 0.10)
+    metal_m = pmat("MetalHidranteCor", "acento", "metal", DETALHE,
+                   0.32, 0.8)
+    escuro_m = shade_mat("HidranteSombraCor", "corpo", 0.62, "paint",
+                         (0.30, 0.03, 0.02), 0.45)
+    # flange da base + parafusos
+    cyl("FlangeHidrante", (0, 0, 0.045), 0.34, 0.09, escuro_m,
+        vertices=32)
+    for i in range(8):
+        a = i * math.pi / 4 + 0.2
+        cyl("ParafusoFlangeHidrante",
+            (math.cos(a) * 0.28, math.sin(a) * 0.28, 0.105),
+            0.030, 0.045, metal_m, vertices=6)
+    # corpo abaulado + aneis
+    lathe("CorpoHidrante", (0, 0, 0),
+          [(0.001, 0.06), (0.24, 0.06), (0.26, 0.16), (0.225, 0.34),
+           (0.215, 0.62), (0.235, 0.78), (0.20, 0.88),
+           (0.001, 0.88)],
+          corpo_m, segments=36)
+    for z, r in ((0.18, 0.265), (0.80, 0.245)):
+        torus("AnelHidrante", (0, 0, z), r, 0.028, escuro_m,
+              major_seg=36, minor_seg=8)
+    # cupula + porca superior pentagonal
+    sphere("CupulaHidrante", (0, 0, 0.90), (0.21, 0.21, 0.17),
+           tampa_m, segments=32, rings=16)
+    cyl("ColarTopoHidrante", (0, 0, 1.045), 0.085, 0.07, escuro_m,
+        vertices=20)
+    cyl("PorcaTopoHidrante", (0, 0, 1.115), 0.065, 0.08, metal_m,
+        vertices=5)
+    # saidas laterais com tampa e porca
+    for sx in (-1, 1):
+        cyl("SaidaLateralHidrante", (sx * 0.24, 0, 0.60), 0.105,
+            0.16, corpo_m, (0, math.radians(90), 0), vertices=24)
+        cyl("TampaLateralHidrante", (sx * 0.335, 0, 0.60), 0.125,
+            0.07, tampa_m, (0, math.radians(90), 0), vertices=24)
+        cyl("PorcaLateralHidrante", (sx * 0.395, 0, 0.60), 0.045,
+            0.05, metal_m, (0, math.radians(90), 0), vertices=5)
+        for i in range(6):
+            a = i * math.pi / 3
+            sphere("RebiteTampaHidrante",
+                   (sx * 0.375, math.cos(a) * 0.095,
+                    0.60 + math.sin(a) * 0.095),
+                   (0.016,) * 3, metal_m, segments=8, rings=6)
+    # saida frontal maior (frente -Y)
+    cyl("SaidaFrontalHidrante", (0, -0.23, 0.52), 0.135, 0.15,
+        corpo_m, (math.radians(90), 0, 0), vertices=28)
+    cyl("TampaFrontalHidrante", (0, -0.325, 0.52), 0.160, 0.075,
+        tampa_m, (math.radians(90), 0, 0), vertices=28)
+    cyl("PorcaFrontalHidrante", (0, -0.385, 0.52), 0.055, 0.055,
+        metal_m, (math.radians(90), 0, 0), vertices=5)
+    # correntes das tampas laterais ate o corpo
+    for sx in (-1, 1):
+        poly_tube("CorrenteHidrante",
+                  [(sx * 0.36, -0.06, 0.52), (sx * 0.34, -0.13, 0.38),
+                   (sx * 0.26, -0.15, 0.30), (sx * 0.20, -0.12, 0.36)],
+                  0.013, metal_m)
+
 
 
 def _base_nome(o):
@@ -11628,6 +11940,67 @@ def preparar_para_jogo():
             _pendurar(_malha, _pv)
             if _pas_pivo is not None:
                 _pendurar(_pas_pivo, _pv)
+    # --- rodada 193: pivos de jogo dos props novos (191-192) ---
+    if tipo == "bau":
+        _pecas = [o for o in bpy.context.scene.objects
+                  if o.type == "MESH" and o.parent is None
+                  and o.name not in usados
+                  and _base_nome(o) in ("TampaBau", "ArcoTampaBau",
+                                        "CintaTampaBau")]
+        if _pecas:
+            usados.update(o.name for o in _pecas)
+            _malha = _join_objs(_pecas, "Tampa_Bau_Malha")
+            _a, _b = _bbox(_malha)
+            _pv = _pivo("Tampa_Bau", (0.0, _b.y, _a.z + 0.02),
+                        "porta", "X")
+            _pv["sol_eixo_abertura"] = "X"
+            _pv["sol_angulo_abertura_deg"] = -68.0
+            _pendurar(_malha, _pv)
+    if tipo == "barril":
+        _pecas = [o for o in bpy.context.scene.objects
+                  if o.type == "MESH" and o.parent is None
+                  and o.name not in usados]
+        if _pecas:
+            usados.update(o.name for o in _pecas)
+            _malha = _join_objs(_pecas, "Barril_Malha")
+            _a, _b = _bbox(_malha)
+            _pv = _pivo("Rolagem_Barril",
+                        (0.0, 0.0, (_a.z + _b.z) / 2),
+                        "rolagem", "X")
+            _pv["sol_raio_m"] = round((_b.x - _a.x) / 2, 4)
+            _pendurar(_malha, _pv)
+    if tipo == "semaforo":
+        for _nome, _cor, _ordem in (("Vermelha", "vermelho", 1),
+                                    ("Amarela", "amarelo", 2),
+                                    ("Verde", "verde", 3)):
+            _pecas = [o for o in bpy.context.scene.objects
+                      if o.type == "MESH" and o.parent is None
+                      and o.name not in usados
+                      and _base_nome(o) in
+                      ("Luz" + _nome + "Semaforo",
+                       "Lente" + _nome + "Semaforo")]
+            if _pecas:
+                usados.update(o.name for o in _pecas)
+                _malha = _join_objs(_pecas,
+                                    "Luz_" + _nome + "_Malha")
+                _c = _centro(_malha)
+                _pv = _pivo("Luz_" + _nome, _c, "luz_semaforo", "Z")
+                _pv["sol_cor_luz"] = _cor
+                _pv["sol_ordem_ciclo"] = _ordem
+                _pendurar(_malha, _pv)
+    if tipo == "hidrante":
+        _pecas = [o for o in bpy.context.scene.objects
+                  if o.type == "MESH" and o.parent is None
+                  and o.name not in usados
+                  and _base_nome(o) in ("TampaFrontalHidrante",
+                                        "PorcaFrontalHidrante")]
+        if _pecas:
+            usados.update(o.name for o in _pecas)
+            _malha = _join_objs(_pecas, "Tampa_Frontal_Malha")
+            _c = _centro(_malha)
+            _pv = _pivo("Tampa_Frontal_Hidrante", _c,
+                        "tampa_rosca", "Z")
+            _pendurar(_malha, _pv)
     # --- resto estatico: join por material, nome legivel ---
     from collections import defaultdict
     grupos = defaultdict(list)
@@ -11681,7 +12054,12 @@ def preparar_para_jogo():
     raiz["sol_animacoes"] = []  # preenchido em animacoes_jogo()
     raiz["sol_unidade"] = "metros"
     raiz["sol_origem"] = "chao_centro"
-    raiz["sol_frente"] = "+X"
+    # rodada 193: props novos tem frente em -Y (Blender) = +Z glTF;
+    # barril e radial. Legado segue +X (contrato antigo do jogo).
+    raiz["sol_frente"] = ("+Z" if tipo in ("bau", "semaforo",
+                                           "hidrante")
+                          else "radial" if tipo == "barril"
+                          else "+X")
     bpy.context.view_layer.update()
     lo2 = _Vector((1e9, 1e9, 1e9))
     hi2 = _Vector((-1e9, -1e9, -1e9))
@@ -11750,7 +12128,10 @@ def preparar_para_jogo():
               "casa": 60000, "predio": 2000000, "foguete": 500000,
               "submarino": 300000, "balao": 600, "unicornio": 450,
               "dragao": 2000, "espada": 1.2, "escudo": 4,
-              "machado": 1.5, "picareta": 2.5}
+              "machado": 1.5, "picareta": 2.5,
+              # rodada 193
+              "bau": 25, "barril": 45, "semaforo": 60,
+              "hidrante": 55}
     raiz["sol_massa_kg"] = _MASSA.get(
         tipo, round(max(0.05, d2.x * d2.y * d2.z * 60), 2))
     raiz["sol_volume_caixa_m3"] = round(d2.x * d2.y * d2.z, 3)
@@ -11812,6 +12193,34 @@ def animacoes_jogo():
                 o.keyframe_insert("rotation_euler", index=0, frame=_fr)
             if o.animation_data and o.animation_data.action:
                 o.animation_data.action.name = "Sol_" + o.name + "_abrir"
+            o.rotation_euler = (0, 0, 0)
+            feitas.append(o.name)
+            continue
+        if tp == "luz_semaforo":
+            # rodada 193: ciclo vermelho->amarelo->verde em escala
+            _ordem = int(o.get("sol_ordem_ciclo", 1))
+            _janela = {1: (1, 21), 2: (21, 31), 3: (31, 61)}[_ordem]
+            for _fr in (1, 21, 31, 61):
+                _esc = 1.18 if _janela[0] <= _fr < _janela[1] \
+                    or (_ordem == 3 and _fr == 61) else 1.0
+                o.scale = (_esc, _esc, _esc)
+                o.keyframe_insert("scale", frame=_fr)
+            if o.animation_data and o.animation_data.action:
+                o.animation_data.action.name = (
+                    "Sol_" + o.name + "_ciclo")
+            o.scale = (1.0, 1.0, 1.0)
+            feitas.append(o.name)
+            continue
+        if tp == "tampa_rosca":
+            # rodada 193: tampa frontal desrosqueia (gira no eixo
+            # frontal Y do Blender) e volta
+            for _fr, _ang in ((1, 0.0), (31, 160.0), (61, 0.0)):
+                o.rotation_euler = (0, math.radians(_ang), 0)
+                o.keyframe_insert("rotation_euler", index=1,
+                                  frame=_fr)
+            if o.animation_data and o.animation_data.action:
+                o.animation_data.action.name = (
+                    "Sol_" + o.name + "_rosquear")
             o.rotation_euler = (0, 0, 0)
             feitas.append(o.name)
             continue
@@ -12141,7 +12550,11 @@ BUILDERS = {"carro": build_carro, "cadeira": build_cadeira,
             "machado": build_machado, "picareta": build_picareta,
             # rodada 139
             "satelite": build_satelite,
-            "telescopio": build_telescopio, "globo": build_globo}
+            "telescopio": build_telescopio, "globo": build_globo,
+            # rodada 191
+            "bau": build_bau, "barril": build_barril,
+            # rodada 192
+            "semaforo": build_semaforo, "hidrante": build_hidrante}
 _marca("inicio_builder")
 (build_moto_custom if CUSTOM else BUILDERS.get(tipo, build_objeto))()
 _marca("builder")

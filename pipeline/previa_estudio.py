@@ -66,25 +66,10 @@ def _cyclorama(center, radius, floor_z, material):
 def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
                   target_frac=0.5, theme=None, zoom=0.92):
     scene = bpy.context.scene
-    # Modo leve (MCP/Render free): 384px, 1 sample, sem denoiser.
-    # So a copia do MCP usa SOL_LIGHT_MODE; o bot segue cheio.
-    # Rodada 175: pipeline atual (101 categorias) estourou o teto
-    # de 420MB no pico do Cycles a 512px (434-560MB medidos);
-    # 384px + tile pequeno + simplify seguram o pico.
-    light = os.environ.get("SOL_LIGHT_MODE") == "1"
-    if light:
-        res_y = max(192, int(min(res_x, 384) * res_y / res_x))
-        res_x = min(res_x, 384)
+    # Modo leve (so MCP/Render free): previa menor, sem persistencia
+    if os.environ.get("SOL_LIGHT_MODE") == "1":
+        res_x, res_y = 512, max(256, int(512 * res_y / res_x))
         scene.cycles.use_persistent_data = False
-        try:
-            scene.cycles.tile_size = 64
-        except Exception:
-            pass
-        try:
-            scene.render.use_simplify = True
-            scene.render.simplify_subdivision_render = 0
-        except Exception:
-            pass
     # rodada 12 (velocidade): knobs por env pra medir antes de mudar
     # o padrao; defaults = comportamento aprovado ate a rodada 11
     scene.render.engine = os.environ.get("PREVIEW_ENGINE", "CYCLES")
@@ -110,19 +95,19 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     # preparar <1,2s, export ~0,2s). Denoise FAST + bounces 1/1
     # medidos MAE<=1,84/255 (PSNR>=37) vs antes; resolucao da
     # previa de objeto 720->640 em montar_objeto.py.
-    scene.cycles.samples = int(os.environ.get("PREVIEW_SAMPLES", "1" if light else "2"))
-    scene.cycles.use_adaptive_sampling = not light
+    scene.cycles.samples = int(os.environ.get("PREVIEW_SAMPLES", "2"))
+    scene.cycles.use_adaptive_sampling = True
     scene.cycles.adaptive_threshold = float(
         os.environ.get("PREVIEW_THRESHOLD", "0.03"))
-    scene.cycles.adaptive_min_samples = 1 if light else 2
-    scene.cycles.max_bounces = int(os.environ.get("PREVIEW_BOUNCES", "0" if light else "1"))
-    scene.cycles.diffuse_bounces = 0 if light else 1
-    scene.cycles.glossy_bounces = int(os.environ.get("PREVIEW_GLOSSY_BOUNCES", "0" if light else "1"))
-    scene.cycles.transmission_bounces = 0 if light else 1
+    scene.cycles.adaptive_min_samples = 2
+    scene.cycles.max_bounces = int(os.environ.get("PREVIEW_BOUNCES", "1"))
+    scene.cycles.diffuse_bounces = 1
+    scene.cycles.glossy_bounces = int(os.environ.get("PREVIEW_GLOSSY_BOUNCES", "1"))
+    scene.cycles.transmission_bounces = 1
     scene.cycles.volume_bounces = 0
     scene.cycles.caustics_reflective = False
     scene.cycles.caustics_refractive = False
-    scene.cycles.transparent_max_bounces = 0 if light else 2
+    scene.cycles.transparent_max_bounces = 2
     scene.cycles.blur_glossy = 1.0
     scene.cycles.sample_clamp_indirect = 3.0
     try:
@@ -133,7 +118,7 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     if os.environ.get("PREVIEW_THREADS"):
         scene.render.threads_mode = "FIXED"
         scene.render.threads = int(os.environ["PREVIEW_THREADS"])
-    scene.cycles.use_denoising = (not light) and os.environ.get("PREVIEW_DENOISE", "1") != "0"
+    scene.cycles.use_denoising = os.environ.get("PREVIEW_DENOISE", "1") != "0"
     try:
         scene.cycles.denoiser = "OPENIMAGEDENOISE"
         scene.cycles.denoising_prefilter = os.environ.get(
@@ -142,7 +127,7 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
             "PREVIEW_DENOISE_QUALITY", "FAST")
     except Exception:
         pass
-    if not light and not os.environ.get("PREVIEW_NO_FAST_GI"):
+    if not os.environ.get("PREVIEW_NO_FAST_GI"):
         try:  # contact occlusion in the joints/crevices
             scene.cycles.use_fast_gi = True
             scene.cycles.ao_factor = 0.55

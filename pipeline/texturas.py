@@ -20,9 +20,12 @@ import os
 import bpy
 import numpy as np
 
-# Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB).
-LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
-_SIZE = 32 if LIGHT else 160
+# rodada 200: modo leve (so pacote MCP, SOL_LIGHT_MODE=1 no
+# ambiente dele) usa textura menor e sem mapas normal/rugosidade
+# pra caber no teto de RAM do Render free; bot/site nao definem
+# a variavel e seguem com qualidade total
+_LEVE = os.environ.get("SOL_LIGHT_MODE") == "1"
+_SIZE = 80 if _LEVE else 160
 _cache = {}
 
 
@@ -249,6 +252,7 @@ _NORMAL_KINDS = {"fabric", "denim", "wood", "tire", "leather", "scales",
 _ROUGH_KINDS = {"wood", "fabric", "denim", "leather", "metal",
                 "chrome", "paint", "plastic"}
 _rough_cache = {}
+_normal_cache = {}  # rodada 189: normal so depende do kind
 
 
 def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
@@ -257,8 +261,6 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
     rgb = tuple(float(c) for c in rgb[:3])
     key = (kind, tuple(round(c, 3) for c in rgb), round(repeat, 2))
     m = bpy.data.materials.new(name)
-    if LIGHT:  # previa workbench (modo leve) le o diffuse_color
-        m.diffuse_color = (*rgb, 1)
     m.use_nodes = True
     nt = m.node_tree
     bsdf = nt.nodes["Principled BSDF"]
@@ -307,12 +309,22 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
         tag = f"{kind}_{abs(hash(key)) % 99999}"
         base_img = _make_image(f"tex_{tag}", base, "sRGB")
         normal_img = None
-        # modo leve (rodada 175): sem normal/rough -- cada mapa e
-        # uma imagem a mais na RAM do Render free e no .glb
-        if kind in _NORMAL_KINDS and not LIGHT:
-            nstr = {"fur": 0.7, "hair": 0.9, "wood": 1.2, "leaf": 1.2}.get(kind, 2.0)
-            normal_img = _make_image(f"nrm_{tag}",
-                                     _normal_map(height, nstr), "Non-Color")
+        if kind in _NORMAL_KINDS and not _LEVE:
+            # rodada 189: o mapa normal e identico pra toda cor
+            # do mesmo kind, mas era gerado/embutido de novo por
+            # cor (moto: 23 imagens, normais repetidos). Cache
+            # por kind corta imagens duplicadas do .glb sem
+            # mudar um pixel do visual.
+            if kind not in _normal_cache:
+                nstr = {"fur": 0.7, "hair": 0.9, "wood": 1.2, "leaf": 1.2}.get(kind, 2.0)
+                # rodada 189: normal/rugosidade sao mapas suaves;
+                # metade da resolucao (80px) nao muda o visual na
+                # previa e corta ~3/4 dos bytes desses PNGs
+                _normal_cache[kind] = _make_image(
+                    f"nrm_{kind}",
+                    _normal_map(height, nstr)[::2, ::2],
+                    "Non-Color")
+            normal_img = _normal_cache[kind]
         _cache[key] = (base_img, normal_img)
     base_img, normal_img = _cache[key]
 
@@ -327,14 +339,14 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
     nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
     nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
 
-    if kind in _ROUGH_KINDS and not LIGHT:
+    if kind in _ROUGH_KINDS and not _LEVE:
         _rk = (kind, round(float(rough), 2))
         if _rk not in _rough_cache:
             _sh, _ht = _pattern(kind)
             _rv = np.clip(rough + (0.5 - _ht) * 0.28, 0.05, 1.0)
             _rough_cache[_rk] = _make_image(
                 f"rgh_{kind}_{int(rough * 100)}",
-                np.repeat(_rv[:, :, None], 3, axis=2).astype(np.float32),
+                np.repeat(_rv[::2, ::2, None], 3, axis=2).astype(np.float32),
                 "Non-Color")
         _rtex = nt.nodes.new("ShaderNodeTexImage")
         _rtex.image = _rough_cache[_rk]

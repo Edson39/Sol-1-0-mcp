@@ -987,7 +987,7 @@ if any(o.name.startswith("Corpo_") for o in bpy.context.scene.objects):
     _raiz_c.location = (-(_lo_c[0] + _hi_c[0]) / 2,
                         -(_lo_c[1] + _hi_c[1]) / 2, -_lo_c[2])
     _limpar_exportacao_pessoa()
-    if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
+    if preview:
         from previa_estudio import render_studio
         render_studio(preview, azimuth=68,
                       elevation=0.55 if _POSE == "deitado" else 0.16,

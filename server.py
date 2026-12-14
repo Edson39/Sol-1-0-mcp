@@ -49,7 +49,12 @@ MAX_WORK_MB = int(os.environ.get("SOL_MAX_WORK_MB", "200"))
 os.makedirs(WORK, exist_ok=True)
 START = time.time()
 GEN_LOCK = threading.Lock()  # 1 geracao por vez (RAM do plano free)
-STATS = {"gerados": 0, "erros": 0, "ultimo_tempo_s": None}
+STATS = {"gerados": 0, "erros": 0, "ultimo_tempo_s": None,
+         "cache_hits": 0}
+# rodada 187: cache de resultado por texto (descricao+categoria
+# normalizados -> glb/previa ja gerados; pedido repetido nao
+# paga Blender de novo). Teto de 20 entradas, arquivos no WORK.
+_CACHE_TEXTO = {}
 
 CATEGORIAS = {
     "humano": "personagem/pessoa (roupa e cores da imagem)",
@@ -136,7 +141,7 @@ CATEGORIAS = {
     "chinelo": "par de chinelos (sola e tiras)",
     "submarino": "submarino (torre, periscopio, helice)",
     "esteira": "esteira de academia (lona e console)",
-    # rodadas 131-139: 20 categorias novas (101 no total)
+    # rodadas 131-139: 20 categorias novas (105 no total com os props de rua)
     "trator": "trator agricola (rodas traseiras grandes)",
     "empilhadeira": "empilhadeira (torre e garfos que sobem)",
     "escavadeira": "escavadeira (lanca e cacamba articuladas)",
@@ -157,13 +162,27 @@ CATEGORIAS = {
     "satelite": "satelite (paineis solares)",
     "telescopio": "telescopio em tripe",
     "globo": "globo terrestre em suporte (gira, animacao)",
+    # rodadas 191-193: props de rua (105 categorias)
+    "bau": "bau de tesouro (tampa abre, animacao)",
+    "barril": "barril de madeira/metal (pivo de rolagem)",
+    "semaforo": "semaforo de transito (ciclo de luzes animado)",
+    "hidrante": "hidrante de incendio (tampa rosqueia, animacao)",
 }
 
 # palavras-chave (sem acento) -> categoria, para pedido so por texto
 PALAVRAS = [
     ("helicoptero", ["helicoptero"]), ("foguete", ["foguete", "nave espacial"]),
-    ("caminhao", ["caminhao", "onibus", "carreta"]),
+    ("caminhao", ["caminhao", "onibus", "carreta", "kombi", "van",
+                  "micro-onibus", "micro onibus"]),
     ("trem", ["trem", "metro", "locomotiva"]),
+    # rodada 196: props novos (caminhao antes: "bau do caminhao"
+    # continua caminhao, nao bau de tesouro)
+    ("semaforo", ["semaforo", "sinal de transito",
+                  "farol de transito"]),
+    ("hidrante", ["hidrante"]),
+    ("barril", ["barril", "tonel", "tambor de oleo",
+                "tambor de metal"]),
+    ("bau", ["bau de tesouro", "bau do tesouro", "bau"]),
     ("drone", ["drone", "quadricoptero"]),
     ("navio", ["navio", "cargueiro", "conteineiro"]),
     ("celular", ["celular", "smartphone", "iphone", "telefone"]),
@@ -180,6 +199,7 @@ PALAVRAS = [
     ("estante", ["estante", "prateleira", "livreiro"]),
     ("bateria", ["bateria", "drums"]),
     ("pizza", ["pizza"]),
+    ("sofa", ["sofa-cama", "sofa cama"]),
     ("cama", ["cama", "colchao"]),
     ("fogao", ["fogao", "cooktop"]),
     ("ventilador", ["ventilador"]),
@@ -201,26 +221,33 @@ PALAVRAS = [
     ("moto", ["moto", "motocicleta", "titan", "cg ", "scooter",
               "esportiva", "trail", "cross"]),
     ("bicicleta", ["bicicleta", "bike"]),
-    ("carro", ["carro", "picape", "pickup", "suv", "hatch", "sedan", "seda "]),
+    ("carro", ["carro", "picape", "pickup", "suv", "hatch", "sedan", "seda ",
+               "caminhonete", "fusca", "conversivel", "utilitario",
+               "ambulancia", "viatura", "taxi"]),
     ("aviao", ["aviao", "caca", "jato"]),
     ("barco", ["barco", "veleiro", "lancha"]),
     ("dinossauro", ["dinossauro", "t-rex", "trex", "dino"]),
+    ("aspirador", ["aspirador robo", "robo aspirador"]),
     ("robo", ["robo", "android"]),
     ("guitarra", ["guitarra", "violao"]),
     ("cadeira_gamer", ["cadeira gamer", "cadeira de jogo"]),
-    ("cadeira", ["cadeira"]), ("sofa", ["sofa"]),
+    ("cadeira", ["cadeira"]), ("sofa", ["sofa", "poltrona"]),
     ("casa", ["casa", "sobrado"]),
     ("arvore", ["arvore", "pinheiro", "palmeira"]),
     ("tenis", ["tenis", "sapato", "chuteira"]),
     ("animal", ["cachorro", "cachorrinho", "cao", "gato", "gatinho",
                 "passaro", "ave", "peixe", "cavalo", "animal",
-                "tubarao", "leao", "elefante", "coelho", "urso"]),
+                "tubarao", "leao", "elefante", "coelho", "urso",
+                "gatinha", "cavalinho", "cachorra", "gata", "egua"]),
     ("humano", ["pessoa", "homem", "mulher", "menino", "menina",
-                "personagem", "garoto", "garota", "crianca"]),
+                "personagem", "garoto", "garota", "crianca",
+                "menininho", "menininha", "senhor", "senhora",
+                "rapaz", "moca"]),
     # rodada 59: categorias da rodada 54 por texto. Oculos/chapeu
     # ficam depois de humano: "homem de chapeu" e pessoa com
     # chapeu, nao um chapeu solto.
-    ("guarda_chuva", ["guarda-chuva", "guarda chuva", "sombrinha"]),
+    ("guarda_chuva", ["guarda-chuva", "guarda chuva", "sombrinha",
+                      "guarda-sol", "guarda sol"]),
     ("livro", ["livro", "caderno", "revista", "agenda", "diario"]),
     ("chave", ["chave", "chaveiro"]),
     ("oculos", ["oculos"]),
@@ -297,6 +324,17 @@ CORES_TEXTO = {
     "cinza": (0.5, 0.5, 0.52), "prata": (0.75, 0.76, 0.78),
     "dourado": (0.85, 0.65, 0.2), "marrom": (0.4, 0.25, 0.12),
     "bege": (0.82, 0.74, 0.6), "turquesa": (0.1, 0.75, 0.7),
+    # rodada 184: cores compostas pt-BR
+    "azul bebe": (0.62, 0.82, 0.98), "azul piscina": (0.15, 0.75, 0.85),
+    "verde bandeira": (0.05, 0.55, 0.25), "verde militar": (0.32, 0.38, 0.22),
+    "amarelo canario": (0.98, 0.85, 0.15), "vermelho ferrari": (0.85, 0.05, 0.05),
+    "cor de rosa": (0.96, 0.72, 0.78), "rosa bebe": (0.98, 0.80, 0.85),
+    "cinza grafite": (0.22, 0.23, 0.26), "preto piano": (0.03, 0.03, 0.04),
+    "branco gelo": (0.94, 0.96, 0.98), "lilas": (0.78, 0.68, 0.92),
+    "violeta": (0.55, 0.25, 0.85), "magenta": (0.9, 0.1, 0.6),
+    "ciano": (0.1, 0.85, 0.9), "oliva": (0.45, 0.48, 0.22),
+    "terracota": (0.72, 0.35, 0.22), "salmao": (0.98, 0.55, 0.45),
+    "mostarda": (0.85, 0.65, 0.15), "chocolate": (0.35, 0.18, 0.08),
 }
 
 
@@ -396,8 +434,57 @@ def cores_de_texto(descricao, categoria):
                      "submarino", "esteira"):
         cores["pecas"] = {"corpo": _lin(principal),
                           "acento": _lin(secundaria)}
+    # rodada 184: material/acabamento citados no texto mandam
+    # (antes "carro preto fosco"/"robo cromado" saiam plastico
+    # padrao e "cadeira de madeira" so ganhava a cor)
+    for _pal, _mat in (("madeira", "madeira"), ("couro", "couro"),
+                       ("tecido", "tecido"), ("veludo", "tecido"),
+                       ("vidro", "vidro"), ("ceramica", "ceramica"),
+                       ("borracha", "borracha"), ("metal", "metal"),
+                       ("cromado", "metal"), ("inox", "metal"),
+                       ("aluminio", "metal"), ("ferro", "metal")):
+        if re.search(r"\b" + _pal + r"\b", txt):
+            cores["material"] = _mat
+            break
+    for _pal, _acab in (("fosco", "fosco"), ("fosca", "fosco"),
+                        ("brilhante", "brilhante"),
+                        ("cromado", "metalico"), ("metalizado", "metalico"),
+                        ("transparente", "transparente")):
+        if re.search(r"\b" + _pal + r"\b", txt):
+            cores["acabamento"] = _acab
+            break
+    # rodada 185: subtipos por sinonimo pt-BR
+    _alias_sub = {"trilha": "trail", "conversivel": "esportivo",
+                  "caminhonete": "picape", "kombi": "onibus",
+                  "van": "onibus", "ambulancia": "ambulancia",
+                  "viatura": "viatura", "taxi": "taxi",
+                  "bis": "scooter", "cachorro": "cao",
+                  "gato": "felino", "passaro": "ave",
+                  "frost free": "side_by_side",
+                  # rodada 197: subtipos dos props
+                  "tesouro": "tesouro", "tambor": "metal",
+                  "pedestre": "pedestre"}
+    for _pal, _sub in _alias_sub.items():
+        if re.search(r"\b" + _pal + r"\b", txt):
+            subtipo = _sub
+            break
     if categoria == "moto" and subtipo == "esportivo":
         subtipo = "esportiva"
+    # rodada 185: acessorios da pessoa por texto (mochila nas
+    # costas entra no modelo, nao so o chapeu/oculos/barba)
+    if categoria == "humano":
+        cores["mochila"] = "mochila" in txt
+        cores["mochila_cor"] = _lin(secundaria)
+        cores["vestido"] = "vestido" in txt
+        cores["vestido_cor"] = _lin(principal)
+    # rodada 185: texto sem categoria reconhecida nao finge
+    # certeza -- aviso legivel com exemplos do que funciona
+    if categoria == "objeto":
+        cores["aviso_texto"] = (
+            "nao reconheci a categoria nessa descricao; gerei um "
+            "objeto generico. Tente nomear o objeto, ex.: 'moto "
+            "vermelha', 'cachorro marrom', 'carro azul' -- ou "
+            "mande uma imagem.")
     if subtipo:
         cores["subtipo"] = subtipo
         cores["detalhes"]["subtipo"] = subtipo
@@ -441,11 +528,28 @@ def normalizar_categoria(cat):
         + f". Categorias validas: {', '.join(sorted(CATEGORIAS))}")
 
 
+# rodada 184: expressoes que contem a palavra mas nao sao o objeto
+_EXCECOES_TEXTO = ("aviao de papel", "chave de fenda", "chave inglesa",
+                   "bateria de carro", "bateria do carro",
+                   "bateria de celular", "tanque de lavar",
+                   "tanque de combustivel", "cama de gato",
+                   "pe de mesa", "cabeca de chave")
+
+
 def categoria_de_texto(descricao):
     # rodada 59: fronteira de palavra (+plural simples). Substring
     # pura errava feio: "chave"->animal (aVE), "casaco"->casa,
     # "motor"->moto, "bolacha"->bola.
     txt = _sem_acento(descricao or "")
+    if any(e in txt for e in _EXCECOES_TEXTO):
+        return "objeto"
+    # rodada 185: "homem com mochila/chapeu/oculos" e pessoa com
+    # acessorio, nao o acessorio solto (mochila vinha antes de
+    # humano na lista e roubava o pedido)
+    if re.search(r"\b(pessoa|homem|mulher|menino|menina|menininho|"
+                 r"menininha|garoto|garota|crianca|senhor|senhora|"
+                 r"rapaz|moca|personagem)\b[^.]*\bcom\b", txt):
+        return "humano"
     for cat, palavras in PALAVRAS:
         for p in palavras:
             if re.search(r"(?<![a-z0-9])" + re.escape(p.strip())
@@ -583,10 +687,146 @@ def _previa_simples(path, tipo):
     except Exception:
         return False
 
+# rodada 186: previa leve por rasterizador PIL/numpy direto do
+# .glb (sem Blender). Medido: previa Cycles leve pico ~655MB
+# local (estourava o teto de 420MB do Render e caia na previa
+# simplificada com logo); raster 58-84MB, 0,4-0,7s, imagem
+# limpa do modelo real (flat shading, cor media da textura).
+# So o MCP leve usa; bot/Sol 1.0 seguem previa Cycles aprovada.
+
+def _acc(js,binbuf,i):
+    import numpy as np
+    a=js['accessors'][i]; bv=js['bufferViews'][a['bufferView']]
+    dt={5126:'f4',5123:'u2',5125:'u4',5121:'u1',5122:'i2'}[a['componentType']]
+    n={'SCALAR':1,'VEC2':2,'VEC3':3,'VEC4':4}[a['type']]
+    off=bv.get('byteOffset',0)+a.get('byteOffset',0)
+    arr=np.frombuffer(binbuf,dtype=dt,count=a['count']*n,offset=off).reshape(-1,n)
+    return arr.astype(np.float64) if dt=='f4' else arr
+
+def _mat_cor(js,binbuf,mi,cache):
+    import io
+    import numpy as np
+    from PIL import Image
+    if mi in cache: return cache[mi]
+    cor=(0.7,0.7,0.7)
+    try:
+        m=js['materials'][mi]; pbr=m.get('pbrMetallicRoughness',{})
+        if 'baseColorFactor' in pbr:
+            cor=tuple(pbr['baseColorFactor'][:3])
+        tex=pbr.get('baseColorTexture')
+        if tex is not None:
+            img_i=js['textures'][tex['index']]['source']
+            im=js['images'][img_i]; bv=js['bufferViews'][im['bufferView']]
+            raw=binbuf[bv.get('byteOffset',0):bv.get('byteOffset',0)+bv['byteLength']]
+            pil=Image.open(io.BytesIO(raw)).convert('RGB').resize((16,16))
+            a=np.asarray(pil,float)/255.0
+            # media ponderada pelo desvio (cor dominante, nao cinza lavado)
+            media=a.reshape(-1,3).mean(0)
+            cor=tuple(float(c) for c in media)
+            if 'baseColorFactor' in pbr:
+                cor=tuple(cor[i]*pbr['baseColorFactor'][i] for i in range(3))
+    except Exception:
+        pass
+    cache[mi]=cor; return cor
+
+def _trs(n):
+    import numpy as np
+    t=np.array(n.get('translation',[0,0,0]),float)
+    q=n.get('rotation',[0,0,0,1]); x,y,z,w=q
+    R=np.array([[1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w)],
+                [2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w)],
+                [2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]])
+    s=np.array(n.get('scale',[1,1,1]),float)
+    M=np.eye(4); M[:3,:3]=R@np.diag(s); M[:3,3]=t
+    if 'matrix' in n: M=np.array(n['matrix'],float).reshape(4,4).T
+    return M
+
+def _previa_raster(glb_path,out_path,tamanho=512):
+    import io, math, struct
+    import numpy as np
+    from PIL import Image, ImageDraw
+    data=open(glb_path,'rb').read()
+    if data[:4]!=b'glTF': return False
+    ln=struct.unpack('<I',data[12:16])[0]
+    js=json.loads(data[20:20+ln]); resto=data[20+ln:]
+    bln=struct.unpack('<I',resto[:4])[0]; binbuf=resto[8:8+bln]
+    tris=[]; cache={}
+    def visita(ni,M):
+        n=js['nodes'][ni]; M=M@_trs(n)
+        if 'mesh' in n:
+            for prim in js['meshes'][n['mesh']]['primitives']:
+                pos=_acc(js,binbuf,prim['attributes']['POSITION'])
+                pos=np.hstack([pos,np.ones((len(pos),1))])@M.T
+                if 'indices' in prim:
+                    idx=_acc(js,binbuf,prim['indices']).ravel().astype(int)
+                else:
+                    idx=np.arange(len(pos))
+                cor=_mat_cor(js,binbuf,prim.get('material',0),cache) if 'material' in prim else (0.7,0.7,0.7)
+                tris.append((pos[:,:3],idx.reshape(-1,3),cor))
+        for c in n.get('children',[]): visita(c,M)
+    for ni in js['scenes'][js.get('scene',0)]['nodes']:
+        visita(ni,np.eye(4))
+    if not tris: return False
+    todos=np.vstack([t[0] for t in tris])
+    centro=(todos.min(0)+todos.max(0))/2; raio=max(np.linalg.norm(todos.max(0)-todos.min(0))/2,1e-6)
+    # camera 3/4: frente do modelo -Y (glTF +Z?) usa azimute 40 elev 18
+    az,el=math.radians(35),math.radians(18)
+    olho=centro+raio*3.2*np.array([math.cos(el)*math.sin(az),math.sin(el),math.cos(el)*math.cos(az)])  # glTF: Y pra cima
+    fwd=(centro-olho); fwd/=np.linalg.norm(fwd)
+    right=np.cross(fwd,[0,1,0]); right/=np.linalg.norm(right)
+    up=np.cross(right,fwd)
+    luz=np.array([0.4,0.75,-0.5]); luz/=np.linalg.norm(luz)
+    img=Image.new('RGB',(tamanho,tamanho),(38,52,84))
+    d=ImageDraw.Draw(img)
+    # fundo gradiente simples
+    for yy in range(tamanho):
+        f=yy/tamanho; d.line([(0,yy),(tamanho,yy)],fill=(int(52-26*f),int(72-30*f),int(112-36*f)))
+    faces=[]
+    for pos,idx,cor in tris:
+        rel=pos-centro
+        sx=rel@right; sy=rel@up; sz=rel@fwd
+        escala=tamanho*0.42/raio
+        px=tamanho/2+sx*escala; py=tamanho/2-sy*escala
+        tri=pos[idx]
+        nrm=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+        nl=np.linalg.norm(nrm,axis=1,keepdims=True); nrm=nrm/np.maximum(nl,1e-9)
+        dif=np.clip(nrm@luz,0,1)*0.75+0.25
+        prof=sz[idx].mean(1)
+        for i in range(len(idx)):
+            faces.append((prof[i],px[idx[i]],py[idx[i]],cor,dif[i]))
+    faces.sort(key=lambda f:-f[0])
+    for _,xs,ys,cor,dif in faces:
+        c=tuple(int(255*min(1,(v**0.4545)*dif)) for v in cor)
+        d.polygon(list(zip(xs,ys)),fill=c)
+    img.save(out_path,'PNG',optimize=True)
+    return True
+
+
+
 def gerar(imagem_b64, descricao, categoria):
     """Pipeline completo. Retorna dict com caminhos e analise."""
     categoria = normalizar_categoria(categoria)
     job = uuid.uuid4().hex[:12]
+    _chave_cache = None
+    if not imagem_b64 and descricao:
+        _chave_cache = hashlib.sha256(
+            (_sem_acento(descricao).strip() + "|" +
+             (categoria or "")).encode()).hexdigest()[:24]
+        _hit = _CACHE_TEXTO.get(_chave_cache)
+        if _hit and _glb_valido(_hit["glb"]):
+            import shutil
+            glb_c = os.path.join(WORK, f"{job}.glb")
+            previa_c = os.path.join(WORK, f"{job}-previa.png")
+            shutil.copyfile(_hit["glb"], glb_c)
+            previa_ok = False
+            if _hit.get("previa") and os.path.exists(_hit["previa"]):
+                shutil.copyfile(_hit["previa"], previa_c)
+                previa_ok = True
+            STATS["cache_hits"] += 1
+            return {"job": job, "tipo": _hit["tipo"],
+                    "analise": dict(_hit["analise"]), "glb": glb_c,
+                    "previa": previa_c if previa_ok else None,
+                    "tempo_s": 0.1, "cache": True}
     glb = os.path.join(WORK, f"{job}.glb")
     previa = os.path.join(WORK, f"{job}-previa.png")
     cores_path = os.path.join(WORK, f"{job}-cores.json")
@@ -696,7 +936,7 @@ def gerar(imagem_b64, descricao, categoria):
 
     # Modo leve (rodada 175): modelo+previa no mesmo processo
     # passava do teto de 420MB (pico 427-560MB medidos com o
-    # pipeline de 101 categorias). Gera SEM previa (cabe) e a
+    # pipeline de 105 categorias). Gera SEM previa (cabe) e a
     # previa sai depois, do .glb, em processo separado.
     # Fora do leve: modelo + previa, retry sem previa.
     # Pessoa: se a base corporal falhar, tenta a antiga.
@@ -719,18 +959,24 @@ def gerar(imagem_b64, descricao, categoria):
             f"novo ou mande uma imagem menor/mais simples.")
     previa_ok = os.path.exists(previa) and os.path.getsize(previa) > 1000
     if not previa_ok and LIGHT:
-        # previa real do .glb em processo separado (teto de RAM
-        # proprio); estourar aqui nao perde o modelo
+        # rodada 186: raster direto do .glb (58MB) antes do
+        # Blender (655MB, estourava o teto); Blender vira
+        # reserva se o raster falhar, simplificada por ultimo
         try:
-            _run([BLENDER, "-b", "--factory-startup", "-noaudio",
-                  "--python",
-                  os.path.join(PIPELINE, "previa_glb.py"),
-                  "--", glb, previa],
-                 timeout=180, env=_env_leve())
+            previa_ok = _previa_raster(glb, previa)
         except Exception:
-            pass
-        previa_ok = os.path.exists(previa) \
-            and os.path.getsize(previa) > 1000
+            previa_ok = False
+        if not previa_ok:
+            try:
+                _run([BLENDER, "-b", "--factory-startup", "-noaudio",
+                      "--python",
+                      os.path.join(PIPELINE, "previa_glb.py"),
+                      "--", glb, previa],
+                     timeout=180, env=_env_leve())
+            except Exception:
+                pass
+            previa_ok = os.path.exists(previa) \
+                and os.path.getsize(previa) > 1000
     if not previa_ok:
         previa_ok = _previa_simples(previa, tipo)
     elif LIGHT:
@@ -753,6 +999,12 @@ def gerar(imagem_b64, descricao, categoria):
             os.unlink(lixo)
         except OSError:
             pass
+    if _chave_cache:
+        if len(_CACHE_TEXTO) >= 20:
+            _CACHE_TEXTO.pop(next(iter(_CACHE_TEXTO)))
+        _CACHE_TEXTO[_chave_cache] = {
+            "tipo": tipo, "analise": dict(analise), "glb": glb,
+            "previa": previa if previa_ok else None}
     return {"job": job, "tipo": tipo, "analise": analise, "glb": glb,
             "previa": previa if previa_ok else None,
             "tempo_s": round(time.time() - t0, 1)}
@@ -763,7 +1015,7 @@ TOOLS = [
         "description": (
             "Gera um modelo 3D (.glb) + imagem de previa a partir de uma "
             "imagem (base64) e/ou descricao de texto. Com imagem, o Sol "
-            "identifica o que e (101 categorias: pessoa, carro, moto, "
+            "identifica o que e (105 categorias: pessoa, carro, moto, "
             "animal, aviao, barco, robo, casa, caminhao, trem, "
             "helicoptero, foguete, tenis etc.), analisa cores/proporcoes "
             "daquela foto e monta o modelo o mais fiel possivel. "
@@ -803,7 +1055,7 @@ TOOLS = [
     },
     {
         "name": "listar_categorias",
-        "description": "Lista as 101 categorias que o gerador Sol 1.0 sabe "
+        "description": "Lista as 105 categorias que o gerador Sol 1.0 sabe "
                        "fazer, com subtipos.",
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -827,7 +1079,10 @@ def call_tool(name, args, base_url):
             "ligado_ha_s": int(time.time() - START),
             "modo_leve": LIGHT, "cors": True,
             "validade_links_h": FILE_TTL_S // 3600,
-            "categorias": len(CATEGORIAS), **STATS},
+            "categorias": len(CATEGORIAS),
+            "gemini_opcional_configurado":
+                bool(os.environ.get("GEMINI_API_KEY")),
+            "cache_texto_entradas": len(_CACHE_TEXTO), **STATS},
             ensure_ascii=False, indent=2)}]}
     if name != "gerar_modelo_3d":
         raise ValueError(f"ferramenta desconhecida: {name}")
@@ -852,6 +1107,10 @@ def call_tool(name, args, base_url):
              f"Baixar o .glb: {glb_url}\nPrevia: {previa_url}\n"
              f"(links temporarios, valem ate {FILE_TTL_S // 3600}h "
              "enquanto o servidor estiver no ar; CORS liberado)")
+    if r["analise"].get("aviso_texto"):
+        texto += "\n⚠️ " + r["analise"]["aviso_texto"]
+    if r.get("cache"):
+        texto += "\n(resultado do cache: mesmo pedido de texto)"
     content = [{"type": "text", "text": texto}]
     if r["previa"]:
         content.append({

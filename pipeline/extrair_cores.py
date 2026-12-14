@@ -25,6 +25,7 @@ Outputs JSON with:
   component (the main subject) is analyzed
 """
 import json
+import os
 import statistics
 import sys
 from collections import Counter
@@ -219,10 +220,8 @@ class Img:
         # etc.) em memoria, sem arquivo temporario
         if raw is None:
             raw = Image.open(path).convert("RGBA")
-            # modo leve (SO MCP/Render): analise em 640px
-            if os.environ.get("SOL_LIGHT_MODE") == "1" \
-                    and max(raw.size) > 640:
-                raw.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        if os.environ.get("SOL_LIGHT_MODE") == "1" and max(raw.size) > 640:
+            raw.thumbnail((640, 640), Image.Resampling.LANCZOS)
         else:
             raw = raw.convert("RGBA").copy()
         self.folha_vistas = False
@@ -618,7 +617,9 @@ def _classify_scored_once(img):
                           # rodada 138
                           "espada", "escudo", "machado", "picareta",
                           # rodada 139
-                          "satelite", "telescopio", "globo")}
+                          "satelite", "telescopio", "globo",
+                          # rodada 191-192
+                          "bau", "barril", "semaforo", "hidrante")}
     why = {t: [] for t in s}
 
     def add(t, pts, motivo):
@@ -2164,6 +2165,18 @@ def _classify_scored_once(img):
     for _cat, _hit, _pts in _r139:
         if _hit:
             add(_cat, _pts, "categoria nova rodada 139: multi-sinal")
+    # ---- rodada 195: bau/barril/semaforo/hidrante (gates
+    # multi-sinal; zero hits fora do alvo nos 129 casos do cache,
+    # barril apertado apos hits em humano/screenshot)
+    _r195 = [
+        ("bau", 0.82 < a < 1.50 and f["overall"] > 0.82 and f["symmetry"] > 0.90 and f["mid_density"] > 0.90 and 0.38 < f["top_width"] < 0.78 and f["w_lower"] > 0.90 and f["hue_bins"] <= 4 and f["sat_frac"] > 0.22, 30.0),
+        ("barril", 0.48 < a < 0.82 and 0.90 < f["overall"] < 0.995 and f["top_width"] > 0.85 and f["mid_density"] > 0.95 and f["symmetry"] > 0.90 and 0.04 < f["dark_frac"] < 0.45 and f["sat_frac"] > 0.35 and f["skin_torso"] < 0.05, 30.0),
+        ("hidrante", 0.58 < a < 0.98 and 0.48 < f["overall"] < 0.76 and f["top_width"] < 0.52 and f["mid_width"] > 0.85 and 0.60 < f["bottom_width"] < 0.92 and f["symmetry"] > 0.90 and f["sat_frac"] > 0.65, 30.0),
+        ("semaforo", a < 0.48 and f["top_density"] > 0.85 and f["bottom_width"] < 0.38 and f["w_lower"] < 0.38 and f["hue_bins"] >= 3 and f["dark_frac"] > 0.45 and 0.42 < f["overall"] < 0.78, 30.0),
+    ]
+    for _cat, _hit, _pts in _r195:
+        if _hit:
+            add(_cat, _pts, "prop de rua rodada 195: multi-sinal")
     # objeto: dense blob that fits nothing else
     if f["overall"] > 0.55 and a < 1.15:
         add("objeto", 2.0, "forma densa sem traço de categoria")
@@ -2470,6 +2483,17 @@ def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback,
         rgb = [(1 - _w) * _med[i] + _w * _lit[i] for i in range(3)]
     else:
         rgb = [statistics.median([c[i] for c in px]) for i in range(3)]
+    # rodada 180: foto supersaturada (filtro de celular) clipa
+    # canal em 0/255 e a cor sai neon (erro 30-55 no conjunto
+    # sintetico). Clip em >=15% dos pixels da peca + saturacao
+    # extrema = puxa a saturacao de volta; cor viva real sem
+    # clip nao e tocada.
+    if len(s) >= 40:
+        _clip = sum(1 for c in s
+                    if max(c) >= 252 or min(c) <= 3) / len(s)
+        if _clip >= 0.15 and max(rgb) - min(rgb) > 120:
+            _m = sum(rgb) / 3
+            rgb = [_m + (v - _m) * 0.82 for v in rgb]
     # rodada 27: balanco de branco leve -- luz colorida (quente/
     # fria) tinge a peca; os pixels claros neutros da regiao
     # (brilho/branco) denunciam o iluminante. Correcao limitada
@@ -2528,6 +2552,25 @@ def _pattern(col, nx, ny):
     if rt>=3 and rt>ct+1:
         return "listras_h", accent, round(min(1,rt/6),2), geo
     if ct>=3 and ct>rt+1:
+        # rodada 178: posicao das listras verticais (perfil de
+        # colunas do acento), igual faixas_y das horizontais
+        if accent:
+            _cols={}
+            for y in range(ny):
+                for x in range(nx):
+                    c=col[y][x]
+                    if c and color_dist(c,accent)<72:
+                        _cols[x]=_cols.get(x,0)+1
+            _pico=max(_cols.values()) if _cols else 0
+            _fx=[]; _atual=[]
+            for _cx in range(nx):
+                if _cols.get(_cx,0) >= max(3,0.35*_pico):
+                    _atual.append(_cx)
+                elif _atual:
+                    _fx.append(_atual); _atual=[]
+            if _atual: _fx.append(_atual)
+            _fx=[round((f[0]+f[-1])/2/nx,3) for f in _fx if len(f)>=2]
+            if _fx: geo["faixas_x"]=_fx[:10]
         return "listras_v", accent, round(min(1,ct/6),2), geo
     if top and bottom and color_dist(top,bottom)>105 and rt<=2:
         # rodada 173: onde a cor de baixo comeca (linha da
@@ -3315,6 +3358,29 @@ def measure(img, tipo, dom):
                 "espada", "escudo", "machado", "picareta",
                 "satelite", "telescopio", "globo"):
         _pad, _pad_cor, _pad_int, _pad_geo = "liso", None, 0.0, {}
+    # rodada 176: acabamento estimado da foto (sem IA): brilho
+    # especular + gradiente de luz = superficie brilhante;
+    # granulacao alta sem especular = fosco/tecido. Conservador:
+    # sem sinal claro nao opina (builder mantem o padrao).
+    _fgc=[col[y][x] for y in range(ny) for x in range(nx) if col[y][x]]
+    if len(_fgc)>=200:
+        _esp=sum(1 for c in _fgc
+                 if luminance(c)>232 and _sat(c)<28)/len(_fgc)
+        _lums=sorted(luminance(c) for c in _fgc)
+        _grad=_lums[int(len(_lums)*0.99)]-_lums[len(_lums)//2]
+        _dif=[]; _n=0
+        for y in range(ny-1):
+            for x in range(nx-1):
+                a,b=col[y][x],col[y][x+1]
+                if a and b:
+                    _dif.append(abs(luminance(a)-luminance(b))); _n+=1
+        _gran=statistics.median(_dif) if _dif else 0
+        det["especular_frac"]=round(_esp,4)
+        det["granulacao_foto"]=round(_gran,1)
+        if _esp>=0.015 and _grad>=70:
+            det["acabamento_foto"]="brilhante"
+        elif _esp<0.002 and _gran>=7:
+            det["acabamento_foto"]="fosco"
     det["padrao"]=_pad; det["padrao_intensidade"]=_pad_int
     if _pad_geo: det["padrao_geo"]=_pad_geo  # rodada 173
     # repeated dark windows in the upper band (bus/train subtype)
@@ -3712,6 +3778,29 @@ def measure(img, tipo, dom):
         pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.3,0.95,saturated,dom[2],bright=True)
         pecas["vidro"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.6,
                                     lambda c: luminance(c)<110,[0.02,0.05,0.09])
+    elif tipo in ("bau", "barril", "semaforo", "hidrante"):
+        # rodada 194: cor por peca dos props novos (regiao da foto
+        # onde a peca mora; antes so cor geral do objeto)
+        if tipo == "bau":
+            # corpo/tampa entre as cintas (o dourado da cinta
+            # vencia o peso por brilho e pintava o bau de ouro)
+            pecas["corpo"]=_piece_color(col,nx,ny,0.32,0.68,0.50,0.95,saturated,dom[0],bright=True)
+            pecas["tampa"]=_piece_color(col,nx,ny,0.32,0.68,0.02,0.42,saturated,dom[0],bright=True)
+            pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.1,0.95,
+                lambda c: c[0]>120 and c[1]>70 and c[2]<c[0]-50,dom[2],bright=True)
+        elif tipo == "barril":
+            pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.15,0.95,saturated,dom[0],bright=True)
+            pecas["tampa"]=_piece_color(col,nx,ny,0.15,0.85,0.0,0.18,saturated,dom[0],bright=True)
+            pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,dark,dom[2])
+        elif tipo == "semaforo":
+            pecas["corpo"]=_piece_color(col,nx,ny,0.15,0.85,0.0,0.55,dark,dom[0])
+            pecas["acento"]=_piece_color(col,nx,ny,0.15,0.85,0.0,0.55,saturated,dom[2],bright=True)
+        else:  # hidrante
+            # coluna central: as tampas laterais amarelas
+            # venciam o corpo vermelho na regiao larga
+            pecas["corpo"]=_piece_color(col,nx,ny,0.38,0.62,0.45,0.92,saturated,dom[0],bright=True)
+            pecas["tampa"]=_piece_color(col,nx,ny,0.35,0.65,0.0,0.16,saturated,dom[2],bright=True)
+            pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.1,0.95,bright,dom[2],bright=True)
     elif tipo=="quadro":
         pecas["corpo"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.18,saturated,dom[0],bright=True)
     if "vidro" in pecas:
@@ -3761,7 +3850,7 @@ def measure(img, tipo, dom):
     # ---- rodada 29: geometria do grafismo (posicao/inclinacao/
     # espessura da faixa de acento no flanco) pra o builder desenhar
     # a faixa onde ela esta na foto, nao sempre no molde fixo.
-    if tipo in ("moto","carro","robo","tenis","controle","bicicleta","aviao","caminhao","trem"):
+    if tipo in ("moto","carro","robo","tenis","controle","bicicleta","aviao","caminhao","trem","animal"):
         _refs=[]
         for _k in ("faixa","padrao","acento","detalhe_tenis","botao","grafismo"):
             _v=pecas.get(_k)
@@ -4242,7 +4331,9 @@ def main():
                 "maquina_lavar", "cadeira_gamer",
                 # rodada 174: estampa do sofa/cadeira, desenho da
                 # prancha e brasao do escudo tambem vem da foto
-                "sofa", "cadeira", "prancha_surf", "escudo"):
+                "sofa", "cadeira", "prancha_surf", "escudo",
+                # rodada 179: colcha, copa do guarda-chuva/chapeu
+                "cama", "guarda_chuva", "chapeu"):
         try:
             import base64 as _b64, io as _io
             _crop = img.im.crop((int(img.left + img.w * 0.14),

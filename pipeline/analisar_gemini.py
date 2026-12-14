@@ -49,7 +49,7 @@ HOST = "generativelanguage.googleapis.com"
 MODELO_PADRAO = "gemini-3.5-flash-lite"
 # rodada 106: versao do prompt entra na chave do cache; mudou o
 # prompt, sobe a versao e o cache velho nao e reaproveitado
-PROMPT_VERSION = "v3-rodada139"
+PROMPT_VERSION = "v4-rodada196"
 
 CATEGORIAS = [
     "humano", "carro", "moto", "cadeira", "animal", "aviao", "barco",
@@ -83,6 +83,8 @@ CATEGORIAS = [
     "espada", "escudo", "machado", "picareta",
     # rodada 139
     "satelite", "telescopio", "globo",
+    # rodadas 191-192
+    "bau", "barril", "semaforo", "hidrante",
 ]
 
 # sinonimos que a IA pode devolver -> categoria do pipeline
@@ -130,6 +132,16 @@ SINONIMOS = {
     # rodada 139
     "satellite": "satelite", "telescope": "telescopio",
     "globo_terrestre": "globo", "globe": "globo",
+    # rodadas 191-192 (bau de caminhao continua caminhao: a IA
+    # devolve caminhao nesse caso; aqui so o bau-objeto)
+    "bau_de_tesouro": "bau", "bau_do_tesouro": "bau",
+    "treasure_chest": "bau", "chest": "bau", "cofre_antigo": "bau",
+    "barril_de_madeira": "barril", "tonel": "barril",
+    "barrel": "barril", "tambor_de_oleo": "barril",
+    "semaforo_de_transito": "semaforo",
+    "sinal_de_transito": "semaforo", "farol_de_transito": "semaforo",
+    "traffic_light": "semaforo",
+    "hidrante_de_incendio": "hidrante", "fire_hydrant": "hidrante",
 }
 
 # subtipos que os builders conhecem (fora da lista = descartado)
@@ -156,6 +168,10 @@ SUBTIPOS = {
     "planta": {"planta", "flor"},
     "cama": {"solteiro", "casal"},
     "objeto": {"redondo", "largo", "alto"},
+    # rodada 197
+    "bau": {"padrao", "tesouro"}, "barril": {"padrao", "metal"},
+    "semaforo": {"padrao", "pedestre"},
+    "hidrante": {"padrao"},
     "humano": {"padrao"},
 }
 # moto street e o classico do builder como "naked" nas regras
@@ -736,7 +752,7 @@ def analisar_texto(descricao, timeout=None):
     texto = str(descricao)[:500]
     # rodada 108: prompt de texto mudou; versao propria na chave
     chave = _chave_cache("texto", _norm(texto).encode(),
-                         versao="v3-texto108")
+                         versao="v4-texto196")
     ia = _cache_ler(chave)
     if ia:
         ia = dict(ia)
@@ -759,6 +775,34 @@ def _linear_para_srgb(rgb):
         out.append(c * 12.92 if c <= 0.0031308
                    else 1.055 * c ** (1 / 2.4) - 0.055)
     return out
+
+
+def refinar_cor_ia(cor_ia, cor_pixel):
+    """Rodada 177: cor da IA x pixel da mesma peca.
+
+    A IA acerta a luz (cor real sem sombra) mas erra o matiz com
+    frequencia (vermelho vinho vira vermelho vivo); o pixel
+    amostrado acerta o matiz e erra a luz (sombra). Refino:
+    escala o pixel pra luminancia da IA (matiz do pixel, luz da
+    IA) e mistura 70/30. Pixel quase neutro nao tem matiz
+    confiavel: IA manda. Sem pixel, IA manda.
+    """
+    if not cor_pixel:
+        return cor_ia
+    px = _linear_para_srgb(cor_pixel)
+    ia = _linear_para_srgb(cor_ia)
+    if max(px) - min(px) < 0.08:
+        return cor_ia
+    lum_px = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]
+    lum_ia = 0.2126 * ia[0] + 0.7152 * ia[1] + 0.0722 * ia[2]
+    if lum_px <= 0.02:
+        return cor_ia
+    f = max(0.7, min(1.6, lum_ia / lum_px))
+    esc = [min(1.0, c * f) for c in px]
+    mist = [0.7 * esc[i] + 0.3 * ia[i] for i in range(3)]
+    # sRGB -> linear (mesma curva do hex_para_linear)
+    return [c / 12.92 if c <= 0.04045
+            else ((c + 0.055) / 1.055) ** 2.4 for c in mist]
 
 
 def cor_confere_com_foto(cor_ia, paleta):
@@ -901,7 +945,9 @@ def fundir(analise, ia, cut_path=None, conferir_cores=False):
                                                    paleta):
                 rejeitadas.append("cores." + chave)
                 continue
-            analise[chave] = ia["cores"][chave]
+            analise[chave] = refinar_cor_ia(ia["cores"][chave],
+                                            analise.get(chave)) \
+                if conferir_cores else ia["cores"][chave]
     if ia.get("material"):
         analise["material"] = ia["material"]
     if ia.get("acabamento"):
@@ -920,7 +966,8 @@ def fundir(analise, ia, cut_path=None, conferir_cores=False):
             if paleta and not cor_confere_com_foto(cor, paleta):
                 rejeitadas.append("pecas." + chave)
                 continue
-            pecas[destino] = cor
+            pecas[destino] = refinar_cor_ia(cor, pecas.get(destino)) \
+                if conferir_cores else cor
     analise["pecas"] = pecas
     if rejeitadas:
         analise["cores_ia_rejeitadas"] = rejeitadas
@@ -1125,6 +1172,59 @@ def main():
         print(json.dumps(resumo_telemetria(), ensure_ascii=False))
     elif args[:1] == ["--so-ia"] and len(args) == 2:
         print(json.dumps(analisar_imagem(args[1]), ensure_ascii=False))
+    elif args[:1] == ["--ia-arquivo"] and len(args) == 3:
+        # rodada 181: so a chamada de rede da IA, gravando o JSON
+        # validado -- o poller roda isso EM PARALELO com recorte+
+        # analise por regras (rede espera, CPU trabalha) e funde
+        # depois com --fundir-ia. Falha grava {"erro": tipo} e o
+        # fundir mantem as regras (mesmo contrato do enriquecer).
+        _t0 = time.time()
+        try:
+            _ia = analisar_imagem(args[1])
+            _ia["_segundos"] = round(time.time() - _t0, 2)
+            json.dump(_ia, open(args[2], "w"))
+            print("IA_ARQUIVO_OK", _ia["tipo"], _ia["_segundos"])
+        except Exception as e:
+            json.dump({"erro": type(e).__name__,
+                       "_segundos": round(time.time() - _t0, 2)},
+                      open(args[2], "w"))
+            print("IA_ARQUIVO_FALHA", type(e).__name__)
+    elif args[:1] == ["--fundir-ia"] and len(args) == 4:
+        # rodada 181: funde o JSON da IA (de --ia-arquivo) no
+        # cores.json ja pronto; erro/ausente = regras intactas
+        _ia_path, _cut, _cores = args[1], args[2], args[3]
+        analise = json.load(open(_cores))
+        try:
+            ia = json.load(open(_ia_path))
+            if ia.get("erro"):
+                raise RuntimeError(ia["erro"])
+        except Exception as e:
+            print("GEMINI_FALLBACK_REGRAS", type(e).__name__,
+                  str(e)[:200])
+            analise["identificacao_fonte"] = "regras"
+            json.dump(analise, open(_cores, "w"))
+            return 0
+        _tipo_regras, _conf_regras = (analise.get("tipo"),
+                                      analise.get("confianca"))
+        analise = fundir(analise, ia, cut_path=_cut,
+                         conferir_cores=True)
+        analise["gemini_segundos"] = ia.get("_segundos")
+        _telemetria({
+            "fonte": "cache" if ia.get("_cache") else
+                     analise.get("identificacao_fonte", "gemini"),
+            "tipo": analise.get("tipo"), "tipo_regras": _tipo_regras,
+            "confianca": analise.get("confianca"),
+            "confianca_regras": _conf_regras,
+            "segundos": ia.get("_segundos"),
+            "cores_rejeitadas": len(
+                analise.get("cores_ia_rejeitadas") or []),
+            "acessorios": len(analise.get("acessorios_ia") or []),
+            "contagens": sorted((analise.get("detalhes") or {})
+                                .get("contagens") or {}),
+        })
+        json.dump(analise, open(_cores, "w"))
+        print("GEMINI_OK", ia["tipo"], ia["subtipo"], ia["confianca"],
+              "%ss" % ia.get("_segundos"), ia["descricao"])
     elif args[:1] == ["--texto"] and len(args) == 2:
         print(json.dumps(analisar_texto(args[1]), ensure_ascii=False))
     elif args[:1] == ["--texto-fundir"] and len(args) == 3:

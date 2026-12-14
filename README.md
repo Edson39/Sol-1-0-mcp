@@ -5,7 +5,7 @@ hospedar no **Render** e adicionar como **conector personalizado no
 Claude** (pelo celular mesmo). Quem usa pede por imagem ou texto e
 recebe a prévia + link pra baixar o arquivo `.glb`.
 
-São **101 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
+São **105 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
 objeto, avião, barco, bicicleta, robô, dinossauro, casa, árvore,
 guitarra, caminhão/ônibus, trem, helicóptero, foguete, tênis, drone,
 navio, mesa, luminária, prédio, controle, celular, TV/monitor,
@@ -20,8 +20,8 @@ microfone, saxofone, patins, carrinho de bebê, piano de cauda,
 computador, impressora, chinelo, submarino, esteira, trator,
 empilhadeira, escavadeira, guindaste, tanque de guerra, canhão,
 dragão, unicórnio, balão, paraquedas, prancha de surf, caiaque,
-jetski, espada, escudo, machado, picareta, satélite, telescópio
-e globo — com subtipos (picape, esportiva, scooter, trail, ave, lancha,
+jetski, espada, escudo, machado, picareta, satélite, telescópio,
+globo, baú, barril, semáforo e hidrante — com subtipos (picape, esportiva, scooter, trail, ave, lancha,
 sobrado, violão/elétrica...). Com
 imagem, ele identifica o que é e analisa cores/proporções daquela
 foto pra montar o modelo o mais fiel possível.
@@ -44,7 +44,7 @@ humana antiga (fallback, com rig andar/idle).
 | Ferramenta | O que faz |
 |---|---|
 | `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb`. Com `incluir_glb_base64: true`, devolve também o `.glb` em base64 em `structuredContent.glb_base64` (com `glb_tamanho_bytes`), pra embutir em HTML/jogo |
-| `listar_categorias` | Lista as 101 categorias e subtipos |
+| `listar_categorias` | Lista as 105 categorias e subtipos |
 | `status` | Servidor no ar, tempo ligado, modelos gerados |
 
 ## Como subir no Render (pelo celular)
