@@ -13,6 +13,10 @@ services:
       # Deixe vazio para acesso aberto (nao recomendado).
       - key: MCP_TOKEN
         sync: false
+      # Opcional: IA de visao (Gemini) identifica a imagem/texto.
+      # Sem a chave, a identificacao usa as regras embutidas.
+      - key: GEMINI_API_KEY
+        sync: false
       # Modo leve obrigatorio no plano free (512MB): previa 512px
       # sem denoiser, materiais planos, teto de RAM por geracao.
       # So afeta este MCP; o bot do Discord segue qualidade total.

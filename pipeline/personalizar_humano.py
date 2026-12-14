@@ -37,6 +37,13 @@ COLORS = {}
 if len(args) > 2:
     COLORS = json.load(open(args[2]))
 preview = args[3] if len(args) > 3 else None
+# rodada 61: pose da foto (detalhes.pose) ou explicita (texto/spec)
+_POSE = (COLORS.get("pose")
+         or (COLORS.get("detalhes") or {}).get("pose") or "")
+if _POSE == "costas":
+    # de costas nao ha rosto: sem oculos/barba/corrente/estampa
+    for _k in ("glasses", "beard", "chain", "has_print"):
+        COLORS[_k] = False
 # optional cut-out request image (background removed): its chest print
 # is projected as a decal texture on the shirt when a print is detected
 request_image = args[4] if len(args) > 4 else None
@@ -86,6 +93,10 @@ MATS = {
                    0.85, "fabric", 7.0),
     "mochila": mat("Mochila", col("mochila_cor", (0.6, 0.15, 0.02)),
                    0.85, "fabric", 6.0),
+    "cinto": mat("CintoCor", col("cinto_cor", (0.01, 0.01, 0.01)),
+                 0.55, "leather", 4.0),
+    "relogio": mat("RelogioCor", col("relogio_cor", (0.01, 0.01, 0.01)),
+                   0.4, "plastic", 3.0),
 }
 
 for obj in list(bpy.context.scene.objects):
@@ -215,15 +226,38 @@ _head_r = max((_hx_max - _hx_min) / 2, (_hy_max - _hy_min) / 2)
 
 
 if COLORS.get("hat"):
-    _sphere("Bone", (_hcx, 0, zmin + H * 0.965),
-            (_head_r * 1.12, _head_r * 1.12, _head_r * 0.62), MATS["hat"])
-    _sphere("Aba", (_hx_max + _head_r * 0.45, 0, zmin + H * 0.948),
-            (_head_r * 0.85, _head_r * 0.95, _head_r * 0.10), MATS["hat"])
-    _sphere("BotaoBone", (_hcx, 0, zmin + H * 0.965 + _head_r * 0.60),
-            (_head_r * 0.16, _head_r * 0.16, _head_r * 0.10), MATS["hat"])
+    if COLORS.get("hat_style") == "chapeu":
+        # rodada 34: chapeu de aba larga (copa + aba dos dois
+        # lados + faixa), nao bone com aba so na frente
+        _sphere("CopaChapeu", (_hcx, 0, zmin + H * 0.972),
+                (_head_r * 1.05, _head_r * 1.05, _head_r * 0.72),
+                MATS["hat"])
+        _cyl("AbaChapeu", (_hcx, 0, zmin + H * 0.945),
+             _head_r * 1.85, _head_r * 0.10, MATS["hat"])
+        _ptorus("FaixaChapeu", (_hcx, 0, zmin + H * 0.955),
+                _head_r * 1.06, _head_r * 0.09, MATS["print"],
+                major_seg=28, minor_seg=8)
+    else:
+        _sphere("Bone", (_hcx, 0, zmin + H * 0.965),
+                (_head_r * 1.12, _head_r * 1.12, _head_r * 0.62), MATS["hat"])
+        _sphere("Aba", (_hx_max + _head_r * 0.45, 0, zmin + H * 0.948),
+                (_head_r * 0.85, _head_r * 0.95, _head_r * 0.10), MATS["hat"])
+        _sphere("BotaoBone", (_hcx, 0, zmin + H * 0.965 + _head_r * 0.60),
+                (_head_r * 0.16, _head_r * 0.16, _head_r * 0.10), MATS["hat"])
 
 if COLORS.get("glasses"):
     for _sx in (1, -1):
+        if COLORS.get("glasses_style") == "sol":
+            # lente escura cheia + haste ate a orelha
+            _sphere("LenteSol", (_hx_max + 0.010, _sx * _head_r * 0.42,
+                                 zmin + H * 0.925),
+                    (_head_r * 0.10, _head_r * 0.34, _head_r * 0.30),
+                    MATS["dark"])
+            _box("HasteOculosSol",
+                 (_hcx + _head_r * 0.35, _sx * _head_r * 0.98,
+                  zmin + H * 0.935),
+                 (_head_r * 0.55, _head_r * 0.05, _head_r * 0.05),
+                 MATS["glasses"])
         _ptorus("Oculos",
                 (_hx_max + 0.012, _sx * _head_r * 0.42, zmin + H * 0.925),
                 _head_r * 0.34, 0.006, MATS["glasses"],
@@ -616,7 +650,7 @@ if not _vestido:
              (0.005, 0.038, 0.006), MATS["stitch"])
     # belt + buckle + loops over the waistband
     _cinto = _ptorus("Cinto", (0, 0, zmin + H * 0.542), 0.152, 0.019,
-                     MATS["dark"], major_seg=32, minor_seg=8)
+                     MATS["cinto"], major_seg=32, minor_seg=8)
     scale_about(_cinto, (0, 0, zmin + H * 0.542), (0.84, 1.06, 1.0))
     _box("FivelaCinto", (_hip_x + 0.018, 0, zmin + H * 0.542),
          (0.010, 0.038, 0.030), MATS["white"])
@@ -666,6 +700,92 @@ if not COLORS.get("hat"):
              (_head_r * 0.55, 0.008, 0.010), MATS["dark"],
              rot=(0, _math.radians(-18), _a * 0.6))
 
+# rodada 34: relogio no pulso esquerdo (pulseira + caixa + visor)
+if COLORS.get("relogio"):
+    _wrist = [v for v in verts if 0.50 < (v.z - zmin) / H < 0.58
+              and v.y > 0.20]
+    if _wrist:
+        _wx = sum(v.x for v in _wrist) / len(_wrist)
+        _wy = sum(v.y for v in _wrist) / len(_wrist)
+        _wz = zmin + H * 0.545
+        _ptorus("PulseiraRelogio", (_wx, _wy, _wz), 0.048, 0.014,
+                MATS["relogio"], major_seg=20, minor_seg=8)
+        _cyl("CaixaRelogio", (_wx + 0.045, _wy, _wz + 0.01), 0.032, 0.018,
+             MATS["silver"], rot=(0, _math.radians(90), 0))
+        _cyl("VisorRelogio", (_wx + 0.056, _wy, _wz + 0.01), 0.026, 0.006,
+             MATS["dark"], rot=(0, _math.radians(90), 0))
+
+# rodada 85: gravata + botoes da camisa, brinco de argola,
+# pulseira com pingente (so quando detectados na foto)
+if COLORS.get("gravata"):
+    _grav_m = mat("GravataCor", col("gravata_cor", (0.45, 0.02, 0.04)),
+                  0.6, "fabric", 4.0)
+    _box("NoGravata", (_chest_x + 0.012, 0, zmin + H * 0.822),
+         (0.016, 0.026, 0.030), _grav_m)
+    _box("CorpoGravata", (_chest_x + 0.010, 0, zmin + H * 0.715),
+         (0.010, 0.030, H * 0.085), _grav_m)
+    _pcone("PontaGravata", (_chest_x + 0.010, 0, zmin + H * 0.615),
+           0.030, H * 0.045, _grav_m, rot=(_math.radians(180), 0, 0),
+           vertices=4)
+    for _i in range(4):
+        _psphere("BotaoCamisa",
+                 (_chest_x + 0.008, 0.052, zmin + H * (0.79 - _i * 0.055)),
+                 (0.008, 0.008, 0.008), MATS["white"],
+                 segments=10, rings=6)
+if COLORS.get("brinco"):
+    for _sy in (1, -1):
+        _ptorus("Brinco", (_hcx - _head_r * 0.05,
+                           _sy * (_hy_max if _sy > 0 else -_hy_min) * 1.0,
+                           zmin + H * 0.895),
+                _head_r * 0.13, 0.006, MATS["silver"],
+                rot=(_math.radians(90), 0, 0), major_seg=18, minor_seg=6)
+if COLORS.get("pulseira"):
+    _pul_m = mat("PulseiraCor", col("pulseira_cor", (0.6, 0.05, 0.4)),
+                 0.45, "plastic", 3.0)
+    _wrist2 = [v for v in verts if 0.50 < (v.z - zmin) / H < 0.58
+               and v.y < -0.20]
+    if _wrist2:
+        _wx2 = sum(v.x for v in _wrist2) / len(_wrist2)
+        _wy2 = sum(v.y for v in _wrist2) / len(_wrist2)
+        _ptorus("Pulseira", (_wx2, _wy2, zmin + H * 0.545), 0.048,
+                0.013, _pul_m, major_seg=20, minor_seg=8)
+        _psphere("PingentePulseira", (_wx2 + 0.045, _wy2,
+                                      zmin + H * 0.525),
+                 (0.016, 0.016, 0.020), MATS["silver"],
+                 segments=12, rings=8)
+
+# rodada 95: cachecol (volta no pescoco + ponta no peito com
+# franja) e luva nas duas maos (so quando detectados)
+if COLORS.get("cachecol"):
+    _cac_m = mat("CachecolCor", col("cachecol_cor", (0.5, 0.05, 0.08)),
+                 0.85, "fabric", 4.0)
+    _volta = _ptorus("Cachecol", (_hcx - _head_r * 0.15, 0,
+                                  zmin + H * 0.845),
+                     _head_r * 0.92, _head_r * 0.30, _cac_m,
+                     major_seg=28, minor_seg=10)
+    scale_about(_volta, (_hcx - _head_r * 0.15, 0, zmin + H * 0.845),
+                (0.92, 1.05, 0.72))
+    _box("PontaCachecol", (_chest_x + 0.012, 0.055, zmin + H * 0.725),
+         (0.012, 0.052, H * 0.085), _cac_m)
+    for _i in range(4):
+        _box("FranjaCachecol",
+             (_chest_x + 0.012, 0.022 + _i * 0.022, zmin + H * 0.632),
+             (0.006, 0.007, H * 0.014), _cac_m)
+if COLORS.get("luva"):
+    _luv_m = mat("LuvaCor", col("luva_cor", (0.05, 0.10, 0.45)),
+                 0.8, "fabric", 4.0)
+    for _sy in (1, -1):
+        _mao = [v for v in verts if 0.42 < (v.z - zmin) / H < 0.56
+                and (_sy * v.y) > 0.20]
+        if _mao:
+            _mx = sum(v.x for v in _mao) / len(_mao)
+            _my = sum(v.y for v in _mao) / len(_mao)
+            _psphere("Luva", (_mx, _my, zmin + H * 0.488),
+                     (0.052, 0.052, 0.075), _luv_m,
+                     segments=16, rings=12)
+            _ptorus("PunhoLuva", (_mx, _my, zmin + H * 0.545),
+                    0.048, 0.016, _luv_m, major_seg=18, minor_seg=8)
+
 # merge detail objects by material (curls, spikes, folds...) so the
 # .glb stays small; body mesh and photo decal stay untouched
 def _join_details():
@@ -695,16 +815,79 @@ apply_pending()
 if os.environ.get("SOL_LIGHT_MODE") != "1":
     _join_details()
 
-# Exporta antes da previa (Render free: ver montar_objeto.py)
-bpy.ops.object.select_all(action="SELECT")
-bpy.ops.export_scene.gltf(filepath=out, export_format="GLB",
-                          export_extras=True)
-print("GLB_EXPORTED", out, flush=True)
+# rodada 61: pose entregue mais perto da foto, deformando TODAS as
+# pecas juntas no fim (roupa/acessorios acompanham; humano base e
+# o mesmo, sem placa/relevo). Sentado: coxa pra frente + canela
+# pra baixo + banco simples removivel. Deitado: corpo gira pra
+# horizontal (frente pra cima) + tapete. Costas: gira 180 graus.
+def _aplicar_pose():
+    if _POSE not in ("sentado", "deitado", "costas"):
+        return
+    _objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    _pts = [o.matrix_world @ v.co for o in _objs for v in o.data.vertices]
+    _zmin = min(v.z for v in _pts); _zmax = max(v.z for v in _pts)
+    _xmin = min(v.x for v in _pts); _H = _zmax - _zmin
+    def _transf(x, y, z):
+        if _POSE == "costas":
+            return (-x, -y, z)
+        if _POSE == "deitado":
+            return (z - _zmin, y, _zmin + (x - _xmin))
+        # sentado
+        _hip = _zmin + 0.52 * _H; _coxa = 0.25 * _H
+        if z >= _hip:
+            return (x, y, z - 0.23 * _H)
+        _d = _hip - z
+        _blend = min(1.0, _d / (0.05 * _H))
+        _blend = _blend * _blend * (3 - 2 * _blend)
+        if _d <= _coxa:
+            _nx, _nz = x + _d * 0.95, _hip - _d * 0.12
+        else:
+            _nx = x + _coxa * 0.95 + (_d - _coxa) * 0.05
+            _nz = _hip - _coxa * 0.12 - (_d - _coxa) * 0.95
+        return (x + (_nx - x) * _blend, y,
+                z - 0.23 * _H + (_nz - z) * _blend)
+    for _o in _objs:
+        _inv = _o.matrix_world.inverted()
+        for _v in _o.data.vertices:
+            _w = _o.matrix_world @ _v.co
+            _v.co = _inv @ __import__("mathutils").Vector(
+                _transf(_w.x, _w.y, _w.z))
+        _o.data.update()
+    _wood = mat("BancoPoseMadeira", (0.30, 0.17, 0.08), 0.8, "wood", 2.0)
+    if _POSE == "sentado":
+        _seat_z = _zmin + 0.52 * _H - 0.23 * _H - 0.05
+        _pbox("BancoPoseAssento", (-0.02, 0, _seat_z),
+              (0.24, 0.30, 0.035), _wood, bevel_w=0.015)
+        _leg_h = _seat_z - _zmin
+        for _sx in (-0.18, 0.14):
+            for _sy in (-0.24, 0.24):
+                _pcyl("BancoPosePerna",
+                      (_sx, _sy, _zmin + _leg_h / 2),
+                      0.028, _leg_h, _wood, vertices=12)
+    elif _POSE == "deitado":
+        _pbox("TapetePose", (_H / 2, 0, _zmin + 0.012),
+              (_H * 0.54, 0.42, 0.012),
+              mat("TapetePoseCor", col("shirt", (0.2, 0.2, 0.4)),
+                  0.9, "fabric", 4.0), bevel_w=0.01)
+    apply_pending()
+    _pts = [o.matrix_world @ v.co
+            for o in bpy.context.scene.objects if o.type == "MESH"
+            for v in o.data.vertices]
+    print("POSE_OK", _POSE, "bbox",
+          [round(max(v[i] for v in _pts) - min(v[i] for v in _pts), 3)
+           for i in range(3)], "H_orig", round(_H, 3))
+
+_aplicar_pose()
 
 if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
     from previa_estudio import render_studio
     # human front faces +X: azimuth measured from -Y, so ~68 deg
     # puts the camera front-right of the character
-    render_studio(preview, azimuth=68, elevation=0.16,
-                  res_x=704, res_y=880, target_frac=0.5)
+    render_studio(preview, azimuth=68,
+                  elevation=0.55 if _POSE == "deitado" else 0.16,
+                  res_x=640, res_y=800, target_frac=0.5)
 
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.export_scene.gltf(filepath=out, export_format="GLB",
+                          export_extras=True)  # rodada 20
+print("GLB_EXPORTED", out)

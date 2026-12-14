@@ -14,14 +14,22 @@ from mathutils import Vector
 
 def _bounds():
     pts = []
+    verts = []
     for o in bpy.context.scene.objects:
         if o.type == "MESH":
             pts += [o.matrix_world @ Vector(c) for c in o.bound_box]
+            # vertices reais amostrados pro enquadramento: os cantos
+            # da bound_box sao vazios em modelo diagonal/redondo e
+            # encolhiam a previa ~15% (medido na grade antes/depois)
+            vs = o.data.vertices
+            step = max(1, len(vs) // 1500)
+            verts += [o.matrix_world @ vs[i].co
+                      for i in range(0, len(vs), step)]
     lo = Vector((min(v.x for v in pts), min(v.y for v in pts),
                  min(v.z for v in pts)))
     hi = Vector((max(v.x for v in pts), max(v.y for v in pts),
                  max(v.z for v in pts)))
-    return lo, hi
+    return lo, hi, verts
 
 
 def _cyclorama(center, radius, floor_z, material):
@@ -58,9 +66,8 @@ def _cyclorama(center, radius, floor_z, material):
 def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
                   target_frac=0.5, theme=None, zoom=0.92):
     scene = bpy.context.scene
-    # Modo leve (MCP/Render free): 512px, 1 sample, sem denoiser
-    # (OIDN e o maior consumidor de RAM), sem bounces. So a copia
-    # do MCP usa SOL_LIGHT_MODE; o bot segue com previa cheia.
+    # Modo leve (MCP/Render free): 512px, 1 sample, sem denoiser.
+    # So a copia do MCP usa SOL_LIGHT_MODE; o bot segue cheio.
     light = os.environ.get("SOL_LIGHT_MODE") == "1"
     if light:
         res_x, res_y = 512, max(256, int(512 * res_y / res_x))
@@ -86,14 +93,18 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     # with no visible change even at 2x zoom (MAE 2.1/255 vs the
     # 4-sample preview; 1 sample showed fireflies in the shadow and
     # was rejected). Resolution stays 720px.
+    # rodada 58: perfil mostrou previa = ~85% do tempo (builder+
+    # preparar <1,2s, export ~0,2s). Denoise FAST + bounces 1/1
+    # medidos MAE<=1,84/255 (PSNR>=37) vs antes; resolucao da
+    # previa de objeto 720->640 em montar_objeto.py.
     scene.cycles.samples = int(os.environ.get("PREVIEW_SAMPLES", "1" if light else "2"))
     scene.cycles.use_adaptive_sampling = not light
     scene.cycles.adaptive_threshold = float(
         os.environ.get("PREVIEW_THRESHOLD", "0.03"))
     scene.cycles.adaptive_min_samples = 1 if light else 2
-    scene.cycles.max_bounces = int(os.environ.get("PREVIEW_BOUNCES", "0" if light else "2"))
+    scene.cycles.max_bounces = int(os.environ.get("PREVIEW_BOUNCES", "0" if light else "1"))
     scene.cycles.diffuse_bounces = 0 if light else 1
-    scene.cycles.glossy_bounces = 0 if light else 2
+    scene.cycles.glossy_bounces = int(os.environ.get("PREVIEW_GLOSSY_BOUNCES", "0" if light else "1"))
     scene.cycles.transmission_bounces = 0 if light else 1
     scene.cycles.volume_bounces = 0
     scene.cycles.caustics_reflective = False
@@ -106,13 +117,16 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     except Exception:
         pass
     scene.cycles.device = "CPU"
+    if os.environ.get("PREVIEW_THREADS"):
+        scene.render.threads_mode = "FIXED"
+        scene.render.threads = int(os.environ["PREVIEW_THREADS"])
     scene.cycles.use_denoising = (not light) and os.environ.get("PREVIEW_DENOISE", "1") != "0"
     try:
         scene.cycles.denoiser = "OPENIMAGEDENOISE"
         scene.cycles.denoising_prefilter = os.environ.get(
             "PREVIEW_DENOISE_PREFILTER", "FAST")
         scene.cycles.denoising_quality = os.environ.get(
-            "PREVIEW_DENOISE_QUALITY", "BALANCED")
+            "PREVIEW_DENOISE_QUALITY", "FAST")
     except Exception:
         pass
     if not light and not os.environ.get("PREVIEW_NO_FAST_GI"):
@@ -169,10 +183,13 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
     bg.inputs[1].default_value = 0.40 if theme == "azul" else 0.38
 
-    lo, hi = _bounds()
+    lo, hi, model_pts = _bounds()
     center = (lo + hi) / 2
     dims = hi - lo
-    size = max(dims.length, 0.5)
+    # rodada 36: piso 0.5 esmagava objeto pequeno de verdade
+    # (relogio 5cm, bola 22cm) no quadro; 0.15 enquadra sem
+    # cortar controle/tenis (conferido na grade da rodada)
+    size = max(dims.length, 0.15)
 
     # backdrop material: pale studio grey-blue, very matte
     bm = bpy.data.materials.new("EstudioMat")
@@ -249,6 +266,48 @@ def render_studio(preview, azimuth=38, elevation=0.36, res_x=900, res_y=900,
     cam.rotation_euler = (target - cam.location).to_track_quat(
         "-Z", "Y").to_euler()
     scene.camera = cam
+
+    # cron 2026-12-13 23h: enquadramento pela silhueta projetada.
+    # O zoom por categoria (esfera envolvente) cortava modelo de
+    # proporcao extrema (skate longo, garrafa alta -- rodada 48)
+    # e deixava modelo achatado pequeno no quadro. Agora os
+    # vertices do modelo sao projetados na camera: se a silhueta
+    # passar de 46,5% do semi-quadro (margem <3,5% por lado) a
+    # camera recua ate 46%; se ocupar menos de 36% ela aproxima
+    # ate 43% (teto de 22% mais perto, pra nao mudar o visual
+    # aprovado das categorias normais, que ficam na faixa e nao
+    # se mexem). PREVIEW_FIT=0 desliga (antes/depois).
+    if os.environ.get("PREVIEW_FIT", "1") != "0":
+        try:
+            def _dev():
+                bpy.context.view_layer.update()
+                inv = cam.matrix_world.inverted()
+                # NDC: offset = (coord/-z) * lente/sensor
+                fx = cam.data.lens / cam.data.sensor_width
+                fy = fx * res_x / res_y
+                dev = 0.0
+                for v in model_pts:
+                    c = inv @ v
+                    if c.z < -0.01:
+                        dev = max(dev, abs(c.x / -c.z) * fx,
+                                  abs(c.y / -c.z) * fy)
+                return dev
+
+            dev0 = dev = _dev()
+            for _ in range(3):
+                if dev > 0.465:
+                    factor = dev / 0.46
+                elif dev < 0.36:
+                    factor = max(dev / 0.43, 0.78)
+                else:
+                    break
+                cam.location = target + (cam.location - target) * factor
+                cam.data.dof.focus_distance = (
+                    target - cam.location).length
+                dev = _dev()
+            print(f"PREVIEW_FIT dev {dev0:.3f} -> {dev:.3f}")
+        except Exception as e:  # enquadramento antigo continua valendo
+            print("PREVIEW_FIT falhou:", e)
 
     # three big soft area lights: key, fill, rim
     lights = []

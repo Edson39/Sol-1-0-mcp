@@ -19,9 +19,8 @@ import os
 import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
 
-# Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
-# (512MB). O bot do Discord usa ~/workspace/tools/ sem esta variavel
-# e continua com qualidade total.
+# Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB).
+# O bot usa ~/workspace/tools/ sem a variavel: qualidade total.
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 
 _pending = []  # objects with modifiers waiting for one depsgraph pass

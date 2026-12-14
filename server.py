@@ -87,6 +87,55 @@ CATEGORIAS = {
     "planta": "planta em vaso / flor",
     "hamburguer": "hamburguer/lanche",
     "castelo": "castelo medieval",
+    "estante": "estante de livros/prateleira",
+    "cama": "cama (solteiro ou casal)",
+    "bateria": "bateria musical (kit com pratos)",
+    "pizza": "pizza",
+    "guarda_roupa": "guarda-roupa/armario",
+    "fogao": "fogao (4 bocas com forno)",
+    "ventilador": "ventilador de coluna (pas giram, animacao)",
+    "skate": "skate (shape com rodas)",
+    "bola": "bola (futebol/basquete)",
+    "mochila": "mochila (bolso frontal e alcas)",
+    "relogio": "relogio de pulso",
+    "microondas": "micro-ondas (porta abre, animacao)",
+    "patinete": "patinete (rodas giram, animacao)",
+    "mala": "mala de viagem com rodinhas e alca telescopica",
+    "capacete": "capacete integral com viseira",
+    "garrafa": "garrafa com rotulo",
+    "caneca": "caneca com alca e pires",
+    "guarda_chuva": "guarda-chuva aberto (copa com gomos e cabo em J)",
+    "livro": "livro/caderno (capa, lombada e paginas)",
+    "chave": "chave de porta com argola",
+    "oculos": "oculos de sol/grau (aros e lentes)",
+    "chapeu": "chapeu de aba / bone",
+    "quadro": "quadro com moldura (paisagem ou foto)",
+    "relogio_parede": "relogio de parede (ponteiros giram, animacao)",
+    "bota": "bota de cano alto com cadarco",
+    "camera": "camera fotografica com lente",
+    "violino": "violino (corpo em 8, voluta e cordas)",
+    "panela": "panela com tampa (tampa abre, animacao)",
+    # rodada 73/79: categorias novas
+    "trompete": "trompete (pistoes animados)",
+    "cadeira_gamer": "cadeira gamer (encosto reclina, animacao)",
+    "ar_condicionado": "ar-condicionado split (aleta oscila)",
+    "maquina_lavar": "maquina de lavar frontal (porta abre)",
+    "aspirador": "aspirador de po com mangueira e rodas",
+    "halteres": "halteres (par com anilhas)",
+    # rodada 82/89: categorias novas
+    "barraca": "barraca de camping (porta abre, animacao)",
+    "fogueira": "fogueira com chamas animadas",
+    "microfone": "microfone com grade e fio",
+    "saxofone": "saxofone (teclas animadas)",
+    "patins": "patins inline (rodas giram, animacao)",
+    "carrinho_bebe": "carrinho de bebe com capota (rodas giram)",
+    # rodada 92: categorias finais
+    "piano": "piano de cauda (tampa aberta, pedais)",
+    "computador": "computador de mesa (monitor, torre, teclado, mouse)",
+    "impressora": "impressora com papel na entrada e na saida",
+    "chinelo": "par de chinelos (sola e tiras)",
+    "submarino": "submarino (torre, periscopio, helice)",
+    "esteira": "esteira de academia (lona e console)",
 }
 
 # palavras-chave (sem acento) -> categoria, para pedido so por texto
@@ -101,10 +150,29 @@ PALAVRAS = [
     ("notebook", ["notebook", "laptop", "macbook"]),
     ("fone", ["fone", "headphone", "headset"]),
     ("geladeira", ["geladeira", "refrigerador"]),
-    ("teclado", ["teclado", "piano"]),
+    ("piano", ["piano de cauda", "piano"]),
+    ("teclado", ["teclado"]),
     ("planta", ["planta", "flor", "vaso"]),
     ("hamburguer", ["hamburguer", "lanche", "burger"]),
     ("castelo", ["castelo"]),
+    ("guarda_roupa", ["guarda-roupa", "guarda roupa", "armario"]),
+    ("estante", ["estante", "prateleira", "livreiro"]),
+    ("bateria", ["bateria", "drums"]),
+    ("pizza", ["pizza"]),
+    ("cama", ["cama", "colchao"]),
+    ("fogao", ["fogao", "cooktop"]),
+    ("ventilador", ["ventilador"]),
+    ("skate", ["skate", "longboard"]),
+    ("bola", ["bola", "futebol", "basquete"]),
+    ("mochila", ["mochila"]),
+    ("relogio_parede", ["relogio de parede"]),
+    ("relogio", ["relogio"]),
+    ("microondas", ["microondas", "micro-ondas"]),
+    ("patinete", ["patinete", "scooter eletrico"]),
+    ("mala", ["mala", "bagagem"]),
+    ("capacete", ["capacete"]),
+    ("garrafa", ["garrafa"]),
+    ("caneca", ["caneca", "xicara"]),
     ("controle", ["controle", "gamepad", "joystick"]),
     ("luminaria", ["luminaria", "abajur", "lampada"]),
     ("mesa", ["mesa", "escrivaninha"]),
@@ -118,20 +186,71 @@ PALAVRAS = [
     ("dinossauro", ["dinossauro", "t-rex", "trex", "dino"]),
     ("robo", ["robo", "android"]),
     ("guitarra", ["guitarra", "violao"]),
+    ("cadeira_gamer", ["cadeira gamer", "cadeira de jogo"]),
     ("cadeira", ["cadeira"]), ("sofa", ["sofa"]),
     ("casa", ["casa", "sobrado"]),
     ("arvore", ["arvore", "pinheiro", "palmeira"]),
-    ("tenis", ["tenis", "sapato", "chuteira", "bota"]),
-    ("animal", ["cachorro", "cao", "gato", "passaro", "ave", "peixe",
-                "cavalo", "animal", "tubarao", "leao", "elefante"]),
+    ("tenis", ["tenis", "sapato", "chuteira"]),
+    ("animal", ["cachorro", "cachorrinho", "cao", "gato", "gatinho",
+                "passaro", "ave", "peixe", "cavalo", "animal",
+                "tubarao", "leao", "elefante", "coelho", "urso"]),
     ("humano", ["pessoa", "homem", "mulher", "menino", "menina",
                 "personagem", "garoto", "garota", "crianca"]),
+    # rodada 59: categorias da rodada 54 por texto. Oculos/chapeu
+    # ficam depois de humano: "homem de chapeu" e pessoa com
+    # chapeu, nao um chapeu solto.
+    ("guarda_chuva", ["guarda-chuva", "guarda chuva", "sombrinha"]),
+    ("livro", ["livro", "caderno", "revista", "agenda", "diario"]),
+    ("chave", ["chave", "chaveiro"]),
+    ("oculos", ["oculos"]),
+    ("chapeu", ["chapeu", "bone", "gorro", "cartola"]),
+    # rodada 69: categorias da rodada 63 por texto (camera depois
+    # de drone: "drone com camera" segue drone)
+    ("quadro", ["quadro", "pintura emoldurada"]),
+    ("bota", ["bota", "botina", "coturno"]),
+    ("camera", ["camera fotografica", "camera", "maquina fotografica"]),
+    ("violino", ["violino"]),
+    ("panela", ["panela", "cacaroa", "cacrola"]),
+    # rodada 79: categorias novas por texto (cadeira gamer e
+    # maquina de lavar antes das genericas cadeira/camera)
+    ("maquina_lavar", ["maquina de lavar", "lavadora de roupas",
+                       "lava e seca"]),
+    ("ar_condicionado", ["ar-condicionado", "ar condicionado",
+                         "split"]),
+    ("trompete", ["trompete", "corneta"]),
+    ("aspirador", ["aspirador de po", "aspirador"]),
+    ("halteres", ["halteres", "halter", "pesos de academia"]),
+    # rodada 89: categorias novas por texto (carrinho de bebe
+    # nao casa com "carro" pela fronteira de palavra)
+    ("carrinho_bebe", ["carrinho de bebe", "carrinho do bebe"]),
+    ("barraca", ["barraca de camping", "barraca", "tenda"]),
+    ("fogueira", ["fogueira", "fogo de acampamento"]),
+    ("microfone", ["microfone", "mic"]),
+    ("saxofone", ["saxofone", "sax"]),
+    ("patins", ["patins", "patins inline", "roller"]),
+    # rodada 92: categorias finais por texto
+    ("computador", ["computador", "pc gamer", "setup gamer", "desktop"]),
+    ("impressora", ["impressora"]),
+    ("chinelo", ["chinelo", "sandalia", "havaianas"]),
+    ("submarino", ["submarino"]),
+    ("esteira", ["esteira de academia", "esteira"]),
 ]
 SUBTIPOS_TEXTO = ["monitor", "side_by_side", "picape", "esportivo", "suv", "hatch", "onibus", "caca",
                   "lancha", "veleiro", "sobrado", "ave", "peixe", "cavalo",
                   "felino", "cao", "scooter", "trail", "cross", "naked",
-                  "custom", "violao", "eletrica", "redonda", "chao"]
+                  "custom", "violao", "eletrica", "redonda", "chao",
+                  # rodada 69: subtipos que o builder ja entende
+                  "piano", "metro", "flor", "casal", "seda", "esportiva"]
 CORES_TEXTO = {
+    "azul marinho": (0.02, 0.05, 0.35), "verde agua": (0.2, 0.8, 0.65),
+    # rodada 69: cores compostas segunda passada
+    "azul celeste": (0.45, 0.75, 0.95), "azul petroleo": (0.02, 0.25, 0.35),
+    "verde musgo": (0.25, 0.38, 0.18), "verde limao": (0.55, 0.85, 0.15),
+    "rosa choque": (0.95, 0.15, 0.55), "cinza chumbo": (0.28, 0.29, 0.32),
+    "laranja queimado": (0.75, 0.32, 0.08), "amarelo ouro": (0.92, 0.72, 0.12),
+    "vermelho vivo": (0.92, 0.06, 0.06), "marrom cafe": (0.32, 0.18, 0.09),
+    "vinho": (0.4, 0.05, 0.12), "inox": (0.72, 0.74, 0.76),
+    "madeira": (0.45, 0.3, 0.16), "creme": (0.93, 0.88, 0.75),
     "vermelho": (0.75, 0.05, 0.05), "vermelha": (0.75, 0.05, 0.05),
     "azul": (0.05, 0.15, 0.75), "verde": (0.08, 0.5, 0.15),
     "amarelo": (0.9, 0.75, 0.05), "amarela": (0.9, 0.75, 0.05),
@@ -157,13 +276,25 @@ def _lin(rgb):
 def cores_de_texto(descricao, categoria):
     """Monta o JSON de cores a partir da descricao (sem imagem)."""
     txt = _sem_acento(descricao or "")
-    achadas = [rgb for nome, rgb in CORES_TEXTO.items()
-               if re.search(r"\b" + nome + r"\b", txt)]
+    _achadas = [(m.start(), nome) for nome in CORES_TEXTO
+                for m in [re.search(r"\b" + nome + r"\b", txt)] if m]
+    # rodada 69: principal e a PRIMEIRA cor citada no texto
+    # ("moto preta e vermelha" e preta, nao vermelha)
+    _nomes = [nome for _, nome in sorted(_achadas)]
+    # rodada 59/69: cor composta nao conta a simples de novo
+    # ("azul marinho" nao vira principal marinho + secundaria azul)
+    for _comp in [n for n in _nomes if " " in n]:
+        for _parte in _comp.split():
+            if _parte in _nomes:
+                _nomes.remove(_parte)
+    achadas = [CORES_TEXTO[n] for n in _nomes]
     principal = achadas[0] if achadas else (0.1, 0.35, 0.85)
     secundaria = achadas[1] if len(achadas) > 1 else (0.08, 0.08, 0.09)
     detalhe = achadas[2] if len(achadas) > 2 else (0.85, 0.85, 0.87)
     subtipo = next((s for s in SUBTIPOS_TEXTO
                     if re.search(r"\b" + s + r"\b", txt)), None)
+    if not subtipo and "side by side" in txt:
+        subtipo = "side_by_side"  # rodada 59: forma escrita
     if categoria == "animal":
         subtipo = subtipo or ("ave" if "passaro" in txt or "ave" in txt
                               else "peixe" if "peixe" in txt or "tubarao" in txt
@@ -174,7 +305,17 @@ def cores_de_texto(descricao, categoria):
         "aspect": {"celular": 0.45, "predio": 0.6, "luminaria": 0.65,
                    "guitarra": 0.4, "foguete": 0.42, "mesa": 1.45,
                    "drone": 1.8, "navio": 1.9, "controle": 1.55,
-                   "carro": 2.35, "moto": 1.62}.get(categoria, 1.4),
+                   "carro": 2.35, "moto": 1.62,
+                   # rodada 89: aspecto das categorias novas
+                   "barraca": 1.15, "fogueira": 0.85,
+                   "microfone": 0.38, "saxofone": 0.80,
+                   "patins": 1.20,
+                   "carrinho_bebe": 1.55,
+                   # rodada 99: aspecto das categorias finais
+                   "piano": 1.25, "computador": 1.15,
+                   "impressora": 1.05, "chinelo": 0.55,
+                   "submarino": 1.65,
+                   "esteira": 1.35}.get(categoria, 1.4),
         "principal": _lin(principal), "secundaria": _lin(secundaria),
         "detalhe": _lin(detalhe), "extra": _lin((0.15, 0.15, 0.16)),
         "escura": _lin((0.05, 0.05, 0.05)),
@@ -193,21 +334,87 @@ def cores_de_texto(descricao, categoria):
         "hair_style": "longo" if "cabelo longo" in txt else "curto",
         "shorts": "shorts" in txt or "bermuda" in txt,
         "has_print": False, "print_color": _lin(detalhe),
-        "print_shape": "circulo", "collar": False,
-        "collar_color": _lin(detalhe), "chain": False,
+        # rodada 89: acessorios da rodada 85 por texto
+        "gravata": "gravata" in txt, "gravata_cor": _lin(secundaria),
+        "brinco": "brinco" in txt,
+        "pulseira": "pulseira" in txt,
+        "pulseira_cor": _lin(secundaria),
+        # rodada 99: acessorios da rodada 95 por texto
+        "cachecol": "cachecol" in txt,
+        "cachecol_cor": _lin(secundaria),
+        "luva": "luva" in txt, "luva_cor": _lin(secundaria),
+        "print_shape": "circulo",
+        # rodada 99: coleira do animal por texto
+        "collar": "coleira" in txt,
+        "collar_color": _lin(secundaria), "chain": False,
         "medidas": {}, "pecas": {}, "detalhes": {},
     }
+    # rodada 89: cor por peca das categorias novas (corpo =
+    # principal citada, acento = segunda cor)
+    if categoria in ("barraca", "fogueira", "microfone", "saxofone",
+                     "patins", "carrinho_bebe", "trompete",
+                     "cadeira_gamer", "ar_condicionado",
+                     "maquina_lavar", "aspirador", "halteres",
+                     # rodada 99: categorias finais
+                     "piano", "computador", "impressora", "chinelo",
+                     "submarino", "esteira"):
+        cores["pecas"] = {"corpo": _lin(principal),
+                          "acento": _lin(secundaria)}
+    if categoria == "moto" and subtipo == "esportivo":
+        subtipo = "esportiva"
     if subtipo:
         cores["subtipo"] = subtipo
         cores["detalhes"]["subtipo"] = subtipo
+    # rodada 69: pose por texto (rodada 61 entrega sentado/
+    # deitado/costas no builder)
+    if categoria in ("humano", "animal"):
+        for _pose, _palavras in (("sentado", ("sentado", "sentada")),
+                                 ("deitado", ("deitado", "deitada")),
+                                 ("costas", ("de costas",))):
+            if any(re.search(r"\b" + _p + r"\b", txt)
+                   for _p in _palavras):
+                cores["detalhes"]["pose"] = _pose
+                break
     return cores
 
 
+def normalizar_categoria(cat):
+    """Rodada 69: categoria forcada aceita caixa/acento/espaco
+    ("Carro", "relógio de parede"); invalida levanta ValueError
+    com sugestao, nunca gera objeto generico em silencio."""
+    if not cat:
+        return None
+    norm = _sem_acento(str(cat)).strip().replace("-", "_").replace(" ", "_")
+    norm = {"relogio_de_parede": "relogio_parede",
+            "maquina_de_lavar": "maquina_lavar",
+            "ar": "ar_condicionado",
+            "gamer": "cadeira_gamer",
+            "carrinho_de_bebe": "carrinho_bebe",
+            # rodada 99: aliases das categorias finais
+            "pc": "computador", "desktop": "computador",
+            "havaianas": "chinelo", "sandalia": "chinelo",
+            "piano_de_cauda": "piano",
+            "esteira_de_academia": "esteira"}.get(norm, norm)
+    if norm in CATEGORIAS:
+        return norm
+    import difflib
+    sug = difflib.get_close_matches(norm, CATEGORIAS, n=3, cutoff=0.5)
+    raise ValueError(
+        f"categoria invalida: {cat!r}"
+        + (f" (quis dizer: {', '.join(sug)}?)" if sug else "")
+        + f". Categorias validas: {', '.join(sorted(CATEGORIAS))}")
+
+
 def categoria_de_texto(descricao):
-    txt = " " + _sem_acento(descricao or "") + " "
+    # rodada 59: fronteira de palavra (+plural simples). Substring
+    # pura errava feio: "chave"->animal (aVE), "casaco"->casa,
+    # "motor"->moto, "bolacha"->bola.
+    txt = _sem_acento(descricao or "")
     for cat, palavras in PALAVRAS:
-        if any(p in txt for p in palavras):
-            return cat
+        for p in palavras:
+            if re.search(r"(?<![a-z0-9])" + re.escape(p.strip())
+                         + r"(?:s|es)?(?![a-z0-9])", txt):
+                return cat
     return "objeto"
 
 
@@ -342,14 +549,43 @@ def _previa_simples(path, tipo):
 
 def gerar(imagem_b64, descricao, categoria):
     """Pipeline completo. Retorna dict com caminhos e analise."""
+    categoria = normalizar_categoria(categoria)
     job = uuid.uuid4().hex[:12]
     glb = os.path.join(WORK, f"{job}.glb")
     previa = os.path.join(WORK, f"{job}-previa.png")
     cores_path = os.path.join(WORK, f"{job}-cores.json")
     t0 = time.time()
 
+    if not imagem_b64 and not (descricao or "").strip() \
+            and not categoria:
+        raise ValueError("mande imagem_base64 e/ou descricao "
+                         "(ex.: 'moto vermelha')")
+    if descricao is not None and not isinstance(descricao, str):
+        raise ValueError("descricao precisa ser texto")
+    if descricao and len(descricao) > 500:
+        raise ValueError("descricao longa demais (maximo 500 caracteres)")
     if imagem_b64:
-        raw = base64.b64decode(imagem_b64.split(",")[-1])
+        if not isinstance(imagem_b64, str):
+            raise ValueError("imagem_base64 precisa ser texto base64")
+        _b64 = imagem_b64.split(",")[-1].strip()
+        _b64 = "".join(_b64.split())  # quebra de linha/espaco ok
+        if not _b64:
+            raise ValueError("imagem_base64 vazio: mande a imagem "
+                             "em base64 ou uma descricao")
+        if len(_b64) > 16 * 1024 * 1024:
+            raise ValueError("imagem grande demais (base64 acima "
+                             "de 16MB); reduza a imagem")
+        try:
+            raw = base64.b64decode(_b64, validate=True)
+        except Exception:
+            raise ValueError("imagem_base64 invalido: nao e base64 "
+                             "valido (mande PNG/JPG em base64, com "
+                             "ou sem prefixo data:image/...)")
+        _magics = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8",
+                   b"RIFF", b"BM")
+        if not raw.startswith(_magics):
+            raise ValueError("imagem_base64 nao parece uma imagem "
+                             "(esperado PNG, JPG, WebP ou GIF)")
         limite_mb = 8 if LIGHT else 12
         if len(raw) > limite_mb * 1024 * 1024:
             raise ValueError(f"imagem maior que {limite_mb}MB")
@@ -368,6 +604,17 @@ def gerar(imagem_b64, descricao, categoria):
             im.save(cut_path)
         _run([sys.executable, os.path.join(PIPELINE, "extrair_cores.py"),
               cut_path, cores_path], timeout=60, env=_env_leve())
+        # IA de visao opcional (Gemini): so se GEMINI_API_KEY estiver
+        # definida no ambiente do deploy (nunca no repo) e a categoria
+        # nao foi forcada; falha cai pras regras sem quebrar
+        if os.environ.get("GEMINI_API_KEY") and not categoria:
+            try:
+                _run([sys.executable,
+                      os.path.join(PIPELINE, "analisar_gemini.py"),
+                      img_path, cut_path, cores_path],
+                     timeout=30, env=_env_leve())
+            except Exception:
+                pass
         analise = json.load(open(cores_path))
         if categoria:  # usuario forcou a categoria
             analise["tipo"] = categoria
@@ -378,6 +625,16 @@ def gerar(imagem_b64, descricao, categoria):
         analise = cores_de_texto(descricao, tipo)
         cut_path = None
         json.dump(analise, open(cores_path, "w"))
+        if os.environ.get("GEMINI_API_KEY") and not categoria:
+            try:
+                _run([sys.executable,
+                      os.path.join(PIPELINE, "analisar_gemini.py"),
+                      "--texto-fundir", descricao, cores_path],
+                     timeout=30, env=_env_leve())
+                analise = json.load(open(cores_path))
+                tipo = analise.get("tipo", tipo)
+            except Exception:
+                pass
 
     if tipo == "humano":
         cmd = [BLENDER, "-b", "--factory-startup", "-noaudio",
@@ -440,7 +697,7 @@ TOOLS = [
         "description": (
             "Gera um modelo 3D (.glb) + imagem de previa a partir de uma "
             "imagem (base64) e/ou descricao de texto. Com imagem, o Sol "
-            "identifica o que e (35 categorias: pessoa, carro, moto, "
+            "identifica o que e (81 categorias: pessoa, carro, moto, "
             "animal, aviao, barco, robo, casa, caminhao, trem, "
             "helicoptero, foguete, tenis etc.), analisa cores/proporcoes "
             "daquela foto e monta o modelo o mais fiel possivel. "
@@ -480,7 +737,7 @@ TOOLS = [
     },
     {
         "name": "listar_categorias",
-        "description": "Lista as 35 categorias que o gerador Sol 1.0 sabe "
+        "description": "Lista as 81 categorias que o gerador Sol 1.0 sabe "
                        "fazer, com subtipos.",
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -497,7 +754,7 @@ def call_tool(name, args, base_url):
     if name == "listar_categorias":
         linhas = [f"- {k}: {v}" for k, v in CATEGORIAS.items()]
         return {"content": [{"type": "text", "text":
-                "Categorias do Sol 1.0 (35):\n" + "\n".join(linhas)}]}
+                f"Categorias do Sol 1.0 ({len(CATEGORIAS)}):\n" + "\n".join(linhas)}]}
     if name == "status":
         return {"content": [{"type": "text", "text": json.dumps({
             "servidor": "Sol 1.0 MCP (Alves Cloud)", "no_ar": True,
@@ -510,9 +767,7 @@ def call_tool(name, args, base_url):
         raise ValueError(f"ferramenta desconhecida: {name}")
     if not args.get("imagem_base64") and not args.get("descricao"):
         raise ValueError("mande imagem_base64 e/ou descricao")
-    cat = args.get("categoria")
-    if cat and cat not in CATEGORIAS:
-        raise ValueError(f"categoria invalida: {cat}")
+    cat = normalizar_categoria(args.get("categoria"))
     with GEN_LOCK:
         try:
             r = gerar(args.get("imagem_base64"), args.get("descricao"), cat)

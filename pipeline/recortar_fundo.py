@@ -23,9 +23,7 @@ MODELS = os.environ.get(
     "SOL_MODELS_DIR",
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                  "models"))
-# Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
-# (512MB). O bot do Discord usa ~/workspace/tools/ sem esta variavel
-# e continua com qualidade total.
+# Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB).
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 MAX_SIZE = 640 if LIGHT else 1024
 
@@ -40,13 +38,12 @@ def _session(model):
     if model not in _sessions:
         path = os.path.join(MODELS, model, f"{model}.onnx")
         if not os.path.exists(path) and model != "u2netp":
-            # Render free: isnet (171MB) nao vai no pacote; as
-            # segundas opinioes rodam com o u2netp leve mesmo.
+            # Render free: isnet nao vai no pacote; segunda opiniao
+            # roda com o u2netp leve mesmo.
             print(f"modelo {model} ausente, usando u2netp")
             model = "u2netp"
             path = os.path.join(MODELS, model, f"{model}.onnx")
             if model in _sessions:
-                _sessions[model] = _sessions[model]
                 return _sessions[model]
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1 if LIGHT else (os.cpu_count() or 4)
@@ -397,17 +394,205 @@ def _unreliable(mask):
         return True
     if cover > 0.12 and bbox_frac > 0.28 and _second() > 0.18:
         return True
+    # rodada 31: small subject in a busy scene, scene merged into
+    # ONE component (second~0) with mid fill -- the r28 pequeno-
+    # em-fundo set sat at bbox 0.40-0.65, fill 0.56-0.66, cover
+    # 0.26-0.38 and escaped every gate above (fill<0.55 by a
+    # hair); clean normals of the same categories sit at fill
+    # 0.79-0.99 (dense) or fill<0.33 (sparse bateria), so the
+    # 0.50-0.70 fill band + sprawling box is scene, not subject
+    if cover > 0.20 and bbox_frac > 0.38 and 0.50 < fill < 0.70 \
+            and dist > 0.04:
+        return True
+    # rodada 31: same scene-swallow at smaller scale (pizza
+    # pequeno: cover 0.134, bbox 0.221, fill 0.608, dist 0.109,
+    # second 0.007; centre crop re-segments it clean at cover
+    # 0.045). Narrow band so clean mid-size subjects stay out.
+    if 0.10 < cover < 0.20 and 0.16 < bbox_frac < 0.32 \
+            and 0.48 < fill < 0.72 and dist > 0.075 \
+            and _second() < 0.05:
+        return True
     # edge-plastered masks go through the existing isnet opinion
     # below, not the centre crop: a subject cropped by the frame
     # edge (moto-corte) is plastered too and centre-cropping it
     # only amputates more
     return False
 
+def _flat_inset_trim(crop, mask_crop=None):
+    """Rodada 41: photo-in-photo with a FLAT inset background
+    (white card behind a small subject in a busy scene). The
+    segmenter keeps the whole card -- and a white subject on a
+    white card (fogao) cannot be re-segmented out of it at all.
+    Trim by colour instead: pixels far from the flat border
+    colour are the subject, holes inside its outline are filled
+    (white body of the fogao, white panels of the bola), and
+    detached clutter components that do not overlap the main
+    component's box (pink rectangle beside the card) are dropped.
+    Guards: border ring >=85% flat, flat colour >=35% of the
+    crop, inner subject floats with margin on >=3 sides and its
+    box is 3-65% of the crop -- a solid object filling its box
+    touches the edges and is left alone."""
+    a = np.asarray(crop).astype(np.float32)
+    h, w = a.shape[:2]
+    if h < 60 or w < 60:
+        return None
+    # card colour = dominant flat colour of the crop (the crop
+    # also holds scene around the card, so the border ring is
+    # not flat -- measured on r36 fogao/skate)
+    q = (a // 24).astype(np.int32)
+    key = q[:, :, 0] * 121 + q[:, :, 1] * 11 + q[:, :, 2]
+    vals, counts = np.unique(key, return_counts=True)
+    bg = np.median(a[key == vals[counts.argmax()]], axis=0)
+    dist = np.abs(a - bg).max(axis=2)
+    # rodada 42: o "cartao" tem que ser claro e neutro (papel/
+    # tela branca). Sem isso o trim disparou numa moto de perfil
+    # em cena escura (cor dominante preta 9,11,17 = moto+sombra)
+    # e a base/gigante da r39 regrediu pra carro.
+    if bg.min() < 190 or bg.max() - bg.min() > 25:
+        return None
+    if (dist < 24).mean() < 0.35:
+        return None
+    inner = dist > 30
+    flat = dist < 24
+    if mask_crop is not None:
+        # scene around the card inside the mask bbox is not
+        # subject either (blue wall read as one huge component)
+        _m = np.asarray(mask_crop) > 128
+        inner &= _m
+        flat &= _m
+    # the card itself: largest flat component; the subject is
+    # the non-flat content INSIDE the card box -- clutter beside
+    # the card (pink rectangle, larger than the fogao window)
+    # must not win as "main component" (rodada 41)
+    scale = max(1, max(w, h) // 220)
+    def _small(arr):
+        return np.asarray(Image.fromarray((arr * 255).astype("uint8"))
+                          .resize((max(1, w // scale), max(1, h // scale)),
+                                  Image.Resampling.NEAREST)) > 128
+    def _comps(small):
+        sh, sw = small.shape
+        seen = np.zeros_like(small); out = []
+        for sy in range(sh):
+            for sx in range(sw):
+                if seen[sy, sx] or not small[sy, sx]:
+                    continue
+                stack, pts = [(sx, sy)], []
+                seen[sy, sx] = True
+                while stack:
+                    x, y = stack.pop(); pts.append((x, y))
+                    for nx, ny in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+                        if 0 <= nx < sw and 0 <= ny < sh and not seen[ny, nx] and small[ny, nx]:
+                            seen[ny, nx] = True; stack.append((nx, ny))
+                if len(pts) >= 8:
+                    xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+                    out.append((len(pts), pts,
+                                (min(xs), min(ys), max(xs)+1, max(ys)+1)))
+        return sorted(out, key=lambda c: -c[0])
+    _flat_comps = _comps(_small(flat))
+    if not _flat_comps:
+        return None
+    _fn, _, (_fx0, _fy0, _fx1, _fy1) = _flat_comps[0]
+    _small_inner = _small(inner)
+    sh, sw = _small_inner.shape
+    if _fn < 0.20 * sw * sh:
+        return None
+    _card = np.zeros_like(_small_inner)
+    _card[_fy0:_fy1, _fx0:_fx1] = True
+    comps = _comps(_small_inner & _card)
+    if not comps:
+        return None
+    _, _, (mx0, my0, mx1, my1) = comps[0]
+    keep = np.zeros_like(_small_inner)
+    for n, pts, (x0, y0, x1, y1) in comps:
+        # keep parts overlapping the main box (wheels under a
+        # skate deck, stand under a fan); drop far clutter
+        if x1 < mx0 - 0.12 * sw or x0 > mx1 + 0.12 * sw or \
+           y1 < my0 - 0.12 * sh or y0 > my1 + 0.12 * sh:
+            continue
+        for x, y in pts:
+            keep[y, x] = True
+    ys, xs = np.where(keep)
+    if len(xs) < 20:
+        return None
+    kx0, ky0, kx1, ky1 = xs.min(), ys.min(), xs.max()+1, ys.max()+1
+    margins = sum((kx0 > 0.04 * sw, ky0 > 0.04 * sh,
+                   sw - kx1 > 0.04 * sw, sh - ky1 > 0.04 * sh))
+    box_frac = (kx1-kx0) * (ky1-ky0) / float(sw * sh)
+    if margins < 3 or not (0.03 < box_frac < 0.65):
+        return None
+    # fill holes: background = flood from the crop edges through
+    # non-subject pixels; unreached non-subject = hole (body)
+    reach = np.zeros_like(keep); stack = []
+    for x in range(sw):
+        for y in (0, sh-1):
+            if not keep[y, x] and not reach[y, x]:
+                reach[y, x] = True; stack.append((x, y))
+    for y in range(sh):
+        for x in (0, sw-1):
+            if not keep[y, x] and not reach[y, x]:
+                reach[y, x] = True; stack.append((x, y))
+    while stack:
+        x, y = stack.pop()
+        for nx, ny in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+            if 0 <= nx < sw and 0 <= ny < sh and not keep[ny, nx] and not reach[ny, nx]:
+                reach[ny, nx] = True; stack.append((nx, ny))
+    filled = ~reach
+    # holes only count inside the subject box (flat card corners
+    # enclosed by clutter must not come back)
+    boxm = np.zeros_like(filled); boxm[ky0:ky1, kx0:kx1] = True
+    filled = keep | (filled & boxm)
+    m = Image.fromarray((filled * 255).astype("uint8"), "L")
+    return m.resize((w, h), Image.Resampling.NEAREST)
+
+
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     img = Image.open(src).convert("RGB")
+    # rodada 42: foto borrada/minuscula -- unsharp leve SO quando
+    # nao ha nenhuma borda nitida na imagem (p99 do gradiente
+    # < 20). O unsharp da rodada 39 disparava por gradiente medio
+    # baixo, que tambem ocorre em desenho/fundo chapado, e
+    # regrediu 15 casos (revertido na 40); desenho tem p99>=39
+    # medido, borrada 13, minuscula 17, base 47. Unsharp forte
+    # (500) e contraste foram testados e pioraram.
+    _g320 = np.asarray(img.convert("L").resize((320, 320)), dtype=float)
+    _grad = np.concatenate([np.abs(np.diff(_g320, axis=1)).ravel(),
+                            np.abs(np.diff(_g320, axis=0)).ravel()])
+    # foto muito escura tambem tem p99 baixo, mas quem cuida
+    # dela e a gama abaixo -- unsharp antes da gama regrediu
+    # a muito-escura pra bicicleta (medido)
+    if np.percentile(_grad, 99) < 20 and _g320.mean() >= 45:
+        from PIL import ImageFilter
+        img = img.filter(ImageFilter.UnsharpMask(2, 300, 0))
+        print(f"foto borrada: unsharp leve (p99 grad "
+              f"{np.percentile(_grad, 99):.0f})")
+
     if max(img.size) > MAX_SIZE:
         img.thumbnail((MAX_SIZE, MAX_SIZE), Image.Resampling.LANCZOS)
+    # rodada 39: foto extrema -- normaliza antes de segmentar/
+    # analisar (a mascara ate saia, mas cor/feature desabavam):
+    # minuscula sobe pra ~640px, muito escura/estourada ganha
+    # gama pra media ~90. Foto normal nao e tocada. (Unsharp
+    # pra borrada foi testado e REVERTIDO na rodada 40: o
+    # gradiente baixo tambem ocorre em desenho/fundo chapado e
+    # regrediu 15 casos dos conjuntos; borrada forte segue
+    # entregando modelo, sem inventar detalhe.)
+    if max(img.size) < 200:
+        _f = 640 / max(img.size)
+        img = img.resize((int(img.width * _f), int(img.height * _f)),
+                         Image.Resampling.LANCZOS)
+        print(f"foto minuscula: upscale x{_f:.1f} -> {img.size}")
+    _g = np.asarray(img.convert("L").resize((160, 160)), dtype=float)
+    _mean = float(_g.mean())
+    _clip = float((np.asarray(img) > 250).mean())
+    if _mean < 45 or _clip > 0.25:  # fundo branco nao e estouro
+        _alvo = 90 if _mean < 45 else 110
+        _gamma = float(np.clip(np.log(_alvo / 255)
+                               / np.log(max(_mean, 1) / 255), 0.45, 2.6))
+        _lut = [min(255, int(255 * (i / 255) ** _gamma)) for i in range(256)]
+        img = img.point(_lut * 3)
+        print(f"foto extrema: media {_mean:.0f} clip {_clip:.2f} "
+              f"gama {_gamma:.2f}")
     # screenshot UI / letterbox bands: segment only the photo
     # region, paste the mask back into the full frame (rodada 13)
     _top, _bot = _ui_bands(img)
@@ -430,6 +615,7 @@ def main():
     # better centre mask also skips the full-frame isnet below.
     centre_won = False
     centre_clean = False
+    fragment_rejected = False
     # a screenshot's subject is centred in the photo region with
     # scene around it: always let the centre crop compete there
     if _unreliable(mask) or _top or _bot < img.height:
@@ -518,6 +704,22 @@ def main():
                 _scored.append((_sc, _cand))
                 if _sc > _bsc + 0.10:
                     break  # tight u2 already clean, skip isnet
+        # rodada 51: fragmento denso do centre-rescue (knob do
+        # controle cover 0.017, fantasma da guitarra/notebook
+        # 0.004) vencia a mascara cheia boa (cover 0.30-0.39) pelo
+        # score de caixa compacta. Sujeito pequeno de verdade
+        # (drone pequeno-em-fundo cover 0.022) tem bbox larga do
+        # rotor; fragmento tem cover E bbox minusculas. Sem
+        # candidato plausivel, fica a mascara cheia.
+        _plaus = [(_s, _c) for _s, _c in _scored
+                  if not (_cover(_c) < 0.03
+                          and _mask_stats(_c)[1] < 0.06
+                          and cover > 0.15)]
+        if len(_plaus) < len(_scored):
+            print("centre rescue fragmento rejeitado "
+                  f"(cover cheio {cover:.3f})")
+            _scored = _plaus or [(-9.0, mask)]
+            fragment_rejected = True
         _sc, _cand = max(_scored, key=lambda t: t[0])
         # screenshot: centre prior is strong, accept a near-tie.
         # Rodada 15: a centre mask covering <30% of the full mask
@@ -545,7 +747,13 @@ def main():
         # the zoom/inset logic uses img-sized mask, already pasted
     sparse = 0.02 < cover < 0.10
     implausible = cover < 0.08 or cover > 0.92
-    suspicious = _suspicious(mask) or (centre_won and not centre_clean)
+    # rodada 51: se o centre so tinha fragmento, a mascara cheia
+    # e a melhor evidencia -- isnet "suspicious" cortava o
+    # notebook de cima pela metade (cover 0.31->0.16) e ele
+    # virava moto; sparse/implausible continua valendo
+    suspicious = (_suspicious(mask)
+                  or (centre_won and not centre_clean)) \
+        and not fragment_rejected
     isnet_ran = (sparse or implausible or suspicious) and not centre_clean
     if isnet_ran:
         # sparse subject (front plane wings, rocket, thin animal):
@@ -631,8 +839,11 @@ def main():
         # the inner subject is far smaller than the rectangle and
         # floats with margin on >=3 sides (a real solid object
         # re-segments to itself, touching the crop edges)
+        # rodada 41: the r36 pequeno-em-fundo card sat at cover
+        # 0.14-0.16, bbox 0.23, fill 0.61-0.67 (pink clutter blob
+        # widening the box) and escaped the old trigger entirely
         if (fill > 0.92 and bbox_frac > 0.10) or \
-                (fill > 0.62 and 0.25 < bbox_frac < 0.50 and cover > 0.15):
+                (fill > 0.58 and 0.15 < bbox_frac < 0.55 and cover > 0.08):
             crop = img.crop(bb)
             cmask = _mask(crop, "u2netp", 320,
                           (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
@@ -647,7 +858,8 @@ def main():
                                bw - cbb[2] > 0.05 * bw,
                                bh - cbb[3] > 0.05 * bh))
             old_rule = fill > 0.92 and 0.08 < ccover < 0.80
-            inset_rule = (0.06 < ccover < 0.55 and margins >= 3
+            # rodada 41: skate inner cover 0.052 missed the 0.06 floor
+            inset_rule = (0.03 < ccover < 0.55 and margins >= 3
                           and new_cover < 0.30 * cover)
             # rodada 15: a solid building/gamepad re-segments to
             # its windows/buttons only -- a sparse ghost floating
@@ -664,6 +876,25 @@ def main():
                 print(f"inset re-segment: fill {fill:.2f} cover {cover:.3f} -> {new_cover:.3f}")
                 mask = full
                 cover = new_cover
+            else:
+                # rodada 41: flat-card trim when re-segmentation
+                # keeps the card (white subject on white card)
+                # only when re-segmentation did NOT return the
+                # solid object itself (ccover high = clean solid
+                # subject, trimming it would keep only details)
+                # fill>=0.85 = solid subject filling its box (fogao
+                # normal, fill 1.0): trim kept only its details
+                # and it classified barco -- measured regression
+                _trim = _flat_inset_trim(crop, mask.crop(bb)) \
+                    if ccover < 0.6 and fill < 0.85 else None
+                if _trim is not None:
+                    _full = Image.new("L", img.size, 0)
+                    _full.paste(_trim, (bb[0], bb[1]))
+                    _nc = _cover(_full)
+                    if 0.008 < _nc < 0.65 * cover:
+                        print(f"inset flat-trim: fill {fill:.2f} "
+                              f"cover {cover:.3f} -> {_nc:.3f}")
+                        mask, cover = _full, _nc
     mask = _rescue_thin_lines(img, mask)
     cover = float((np.asarray(mask) > 128).mean())
     # kill the faint halo (alpha < 40) that inflates the subject box

@@ -20,9 +20,7 @@ import os
 import bpy
 import numpy as np
 
-# Modo leve (SOL_LIGHT_MODE=1): usado SO pelo MCP no Render free
-# (512MB). O bot do Discord usa ~/workspace/tools/ sem esta variavel
-# e continua com qualidade total.
+# Modo leve (SOL_LIGHT_MODE=1): SO o MCP no Render free (512MB).
 LIGHT = os.environ.get("SOL_LIGHT_MODE") == "1"
 _SIZE = 64 if LIGHT else 160
 _cache = {}
@@ -57,14 +55,28 @@ def _pattern(kind, size=_SIZE):
     if kind == "fabric":
         weave = ((x // 2 + y // 2) % 2) * 0.5 + ((x // 2) % 2) * 0.5
         height = _blur(weave.astype(np.float32), 1)
-        shade = 0.82 + 0.30 * height + 0.06 * (blotch2 - 0.5)
+        # rodada 65: fio irregular (slub) horizontal + trama marcada
+        slub = _blur(np.repeat(rng.random((size, 1)).astype(np.float32),
+                               size, axis=1), 2)
+        height = np.clip(height * 0.85 + slub * 0.30, 0, 1)
+        # rodada 87: espinha-de-peixe sutil (diagonais alternadas)
+        herr = ((x + np.where((y // 16) % 2, y, -y)) // 4) % 2
+        height = np.clip(height + (herr - 0.5) * 0.10, 0, 1)
+        shade = 0.78 + 0.38 * height + 0.08 * (blotch2 - 0.5)
     elif kind == "denim":
         twill = ((x + y * 2) // 3) % 2
         height = _blur(twill.astype(np.float32), 1)
-        shade = 0.82 + 0.28 * height + 0.08 * (fine - 0.5)
+        # rodada 87: fios verticais do urdume + desbotado irregular
+        warp = 0.5 + 0.5 * np.sin(u * 160 * np.pi)
+        height = np.clip(height * 0.85 + warp * 0.15, 0, 1)
+        shade = (0.80 + 0.30 * height + 0.08 * (fine - 0.5)
+                 + 0.14 * (blotch - 0.5))
     elif kind == "skin":
-        height = 0.5 + 0.25 * (blotch2 - 0.5) + 0.10 * (fine - 0.5)
-        shade = 0.94 + 0.10 * (blotch - 0.5) + 0.05 * (blotch2 - 0.5)
+        pores = (fine > 0.94).astype(np.float32)
+        height = (0.5 + 0.25 * (blotch2 - 0.5) + 0.10 * (fine - 0.5)
+                  - pores * 0.18)
+        shade = (0.94 + 0.10 * (blotch - 0.5) + 0.05 * (blotch2 - 0.5)
+                 - pores * 0.05)
     elif kind in ("hair", "fur"):
         strands = _noise(rng, size, 64)
         strands = np.repeat(strands[:, :1], size, axis=1) * 0.3 \
@@ -73,28 +85,58 @@ def _pattern(kind, size=_SIZE):
         col = _blur(np.repeat(col, size, axis=0), 2)
         streak = 0.5 + 0.5 * np.sin((u * 34 + blotch * 14 + blotch2 * 5) * np.pi)
         height = 0.45 + 0.20 * streak + 0.15 * col
-        shade = 0.90 + 0.15 * height + 0.05 * (fine - 0.5)
+        # rodada 87: fios de guarda (mechas claras esparsas)
+        guard = np.clip(streak - 0.82, 0, 1) * 2.2
+        shade = (0.88 + 0.16 * height + 0.05 * (fine - 0.5)
+                 + 0.13 * guard)
     elif kind == "scales":
         cells = _noise(rng, size, 16)
         edge = np.abs(np.gradient(_blur(cells, 3))[0]) \
             + np.abs(np.gradient(_blur(cells, 3))[1])
         height = np.clip(1.0 - edge * 6, 0, 1)
-        shade = 0.78 + 0.35 * height + 0.12 * (blotch - 0.5)
+        # rodada 87: borda inferior de cada escama (fileiras)
+        rows = (y // 20) % 2
+        arc = np.abs(((x + rows * 16) % 32) - 16) / 16
+        lip = np.exp(-(((y % 20) - 17) ** 2) / 6.0) * (1 - arc * 0.5)
+        height = np.clip(height - lip * 0.35, 0, 1)
+        shade = (0.76 + 0.37 * height + 0.12 * (blotch - 0.5)
+                 - lip * 0.10)
     elif kind == "wood":
         rings = np.sin((u * 14 + blotch * 2.2 + blotch2 * 0.7) * 2 * np.pi)
         grain = 0.5 + 0.5 * rings
         streak = _blur(rng.random((size, size)).astype(np.float32), 1)
-        height = 0.48 + 0.26 * grain + 0.14 * (streak - 0.5)
-        shade = 0.83 + 0.28 * grain + 0.07 * (blotch2 - 0.5)
+        # rodada 65: veio fino entre os aneis + dois nos com aneis
+        fine_grain = 0.5 + 0.5 * np.sin(
+            (u * 95 + blotch * 9 + blotch2 * 3) * 2 * np.pi)
+        knot = np.zeros_like(u)
+        for kx, ky in ((0.30, 0.35), (0.74, 0.72)):
+            dist = np.sqrt(((u - kx) * 1.6) ** 2 + (v - ky) ** 2)
+            knot = np.maximum(knot, np.exp(-dist * 9)
+                              * (0.6 + 0.4 * np.sin(dist * 90)))
+        height = (0.46 + 0.24 * grain + 0.10 * fine_grain
+                  + 0.16 * (streak - 0.5) - 0.22 * knot)
+        shade = (0.80 + 0.30 * grain + 0.10 * fine_grain
+                 + 0.07 * (blotch2 - 0.5) - 0.34 * knot)
     elif kind in ("metal", "chrome"):
         rows = rng.random((size, 1)).astype(np.float32)
         brushed = _blur(np.repeat(rows, size, axis=1), 1)
-        height = 0.5 + 0.10 * (brushed - 0.5)
-        shade = 0.95 + 0.08 * (brushed - 0.5) + 0.04 * (blotch - 0.5)
+        # rodada 65: escovado anisotropico marcado + riscos finos
+        fine_rows = np.repeat(rng.random((size, 1)).astype(np.float32),
+                              size, axis=1)
+        scratch = (rng.random((1, size)) > 0.985).astype(np.float32)
+        scratch = _blur(np.repeat(scratch, size, axis=0), 1)
+        height = (0.5 + 0.22 * (brushed - 0.5)
+                  + 0.10 * (fine_rows - 0.5) - 0.18 * scratch)
+        shade = (0.94 + 0.17 * (brushed - 0.5)
+                 + 0.07 * (fine_rows - 0.5) - 0.12 * scratch
+                 + 0.04 * (blotch - 0.5))
     elif kind == "paint":
         flake = (fine > 0.92).astype(np.float32)
-        height = 0.5 + 0.06 * (blotch2 - 0.5)
-        shade = 0.96 + 0.07 * (blotch - 0.5) + 0.10 * flake
+        # rodada 87: casca-de-laranja fina + flocos metalicos
+        peel = _noise(rng, size, 64)
+        height = 0.5 + 0.10 * (peel - 0.5) + 0.04 * (blotch2 - 0.5)
+        shade = (0.95 + 0.07 * (blotch - 0.5) + 0.10 * flake
+                 + 0.05 * (peel - 0.5))
     elif kind == "tire":
         # chevron tread blocks with deep grooves
         chev = np.abs(((x + np.abs(y - size / 2) * 0.9) % 42) - 21)
@@ -103,8 +145,10 @@ def _pattern(kind, size=_SIZE):
         height = _blur(height, 1)
         shade = 0.42 + 0.75 * height + 0.08 * (fine - 0.5)
     elif kind == "rubber":
-        height = 0.5 + 0.2 * (blotch2 - 0.5) + 0.12 * (fine - 0.5)
-        shade = 0.88 + 0.18 * (blotch2 - 0.5)
+        grain = _noise(rng, size, 64)
+        height = (0.5 + 0.2 * (blotch2 - 0.5) + 0.12 * (fine - 0.5)
+                  + 0.16 * (grain - 0.5))
+        shade = 0.87 + 0.20 * (blotch2 - 0.5) + 0.08 * (grain - 0.5)
     elif kind == "glass":
         streak = np.exp(-((u + v - 0.75) ** 2) / 0.012) \
             + 0.6 * np.exp(-((u + v - 1.25) ** 2) / 0.02)
@@ -114,14 +158,31 @@ def _pattern(kind, size=_SIZE):
         cells = _noise(rng, size, 24)
         edge = np.abs(np.gradient(_blur(cells, 2))[0]) \
             + np.abs(np.gradient(_blur(cells, 2))[1])
-        height = np.clip(0.85 - edge * 5, 0, 1)
-        shade = 0.84 + 0.25 * height + 0.06 * (fine - 0.5)
+        # rodada 65: poros finos + vincos suaves de dobra
+        pores = (fine > 0.93).astype(np.float32)
+        crease = np.exp(-((v - 0.30 - 0.18 * np.sin(u * 6)) ** 2) / 0.0012) \
+            + np.exp(-((v - 0.72 + 0.14 * np.cos(u * 5)) ** 2) / 0.0012)
+        height = np.clip(0.88 - edge * 5.5 - pores * 0.35
+                         - crease * 0.22, 0, 1)
+        shade = (0.80 + 0.32 * height + 0.06 * (fine - 0.5)
+                 - 0.10 * crease)
     elif kind == "leaf":
-        height = 0.42 + 0.38 * blotch2 + 0.12 * (fine - 0.5)
-        shade = 0.78 + 0.38 * blotch + 0.18 * (blotch2 - 0.5)
+        # rodada 87: nervura central + laterais diagonais
+        vein_c = np.exp(-((u - 0.5) ** 2) / 0.0006)
+        vein_d = np.exp(-(((u + v * 0.55) % 0.25) - 0.125) ** 2 / 0.0004)
+        vein = np.clip(vein_c + vein_d * 0.55, 0, 1)
+        height = 0.42 + 0.38 * blotch2 + 0.12 * (fine - 0.5) \
+            + vein * 0.22
+        shade = (0.76 + 0.38 * blotch + 0.18 * (blotch2 - 0.5)
+                 + vein * 0.14)
     elif kind == "plaster":
-        height = 0.5 + 0.22 * (blotch2 - 0.5) + 0.10 * (fine - 0.5)
-        shade = 0.93 + 0.11 * (blotch - 0.5) + 0.05 * (fine - 0.5)
+        sand = (fine > 0.90).astype(np.float32)
+        arcs = 0.5 + 0.5 * np.sin((u * 3 + v * 2 + blotch * 1.5)
+                                  * 2 * np.pi)
+        height = (0.5 + 0.22 * (blotch2 - 0.5) + 0.10 * (fine - 0.5)
+                  + sand * 0.10 + 0.06 * (arcs - 0.5))
+        shade = (0.92 + 0.11 * (blotch - 0.5) + 0.05 * (fine - 0.5)
+                 + 0.04 * (arcs - 0.5))
     elif kind == "roof":
         rows = (y // 32) % 2
         cols = ((x + rows * 32) // 64) % 2
@@ -131,8 +192,12 @@ def _pattern(kind, size=_SIZE):
         height = _blur(height, 1)
         shade = (0.72 + 0.38 * height) * (0.92 + 0.14 * cols)
     else:  # plastic and anything unknown: fine speckle
-        height = 0.5 + 0.14 * (blotch2 - 0.5) + 0.08 * (fine - 0.5)
-        shade = 0.94 + 0.10 * (blotch2 - 0.5) + 0.04 * (fine - 0.5)
+        # rodada 87: micrograo de molde (textura de injecao)
+        grain = _noise(rng, size, 64)
+        height = (0.5 + 0.14 * (blotch2 - 0.5) + 0.08 * (fine - 0.5)
+                  + 0.14 * (grain - 0.5))
+        shade = (0.94 + 0.10 * (blotch2 - 0.5) + 0.04 * (fine - 0.5)
+                 + 0.05 * (grain - 0.5))
     if kind not in ("tire", "glass"):
         shade = shade / max(0.85, min(1.0, float(shade.mean())))
     return (np.clip(shade, 0.25, 1.45).astype(np.float32),
@@ -178,27 +243,18 @@ def _normal_map(height, strength=2.0):
 
 # kinds where a normal map is worth the extra embedded PNG
 _NORMAL_KINDS = {"fabric", "denim", "wood", "tire", "leather", "scales",
-                 "roof", "hair", "fur", "leaf"}
+                 "roof", "hair", "fur", "leaf", "metal", "chrome"}
+# rodada 65: mapa de rugosidade por tipo (brilho varia com a
+# textura: veio/pore/escovado brilham diferente do resto)
+_ROUGH_KINDS = {"wood", "fabric", "denim", "leather", "metal",
+                "chrome", "paint", "plastic"}
+_rough_cache = {}
 
 
 def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
                  repeat=1.0, normal_strength=1.0):
     """Principled material with baked procedural base-color (+normal) image."""
     rgb = tuple(float(c) for c in rgb[:3])
-    if LIGHT:  # material plano, sem imagem procedural/coat/sheen
-        m = bpy.data.materials.new(name)
-        m.use_nodes = True
-        bsdf = m.node_tree.nodes["Principled BSDF"]
-        bsdf.inputs["Base Color"].default_value = (*rgb, 1)
-        bsdf.inputs["Roughness"].default_value = max(rough, 0.55)
-        bsdf.inputs["Metallic"].default_value = min(metallic, 0.35)
-        if kind == "glass":
-            bsdf.inputs["Alpha"].default_value = 0.55
-            try:
-                m.surface_render_method = "BLENDED"
-            except Exception:
-                pass
-        return m
     key = (kind, tuple(round(c, 3) for c in rgb), round(repeat, 2))
     m = bpy.data.materials.new(name)
     m.use_nodes = True
@@ -267,6 +323,21 @@ def mat_textured(name, rgb, kind="plastic", rough=0.6, metallic=0.0,
     nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
     nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
 
+    if kind in _ROUGH_KINDS:
+        _rk = (kind, round(float(rough), 2))
+        if _rk not in _rough_cache:
+            _sh, _ht = _pattern(kind)
+            _rv = np.clip(rough + (0.5 - _ht) * 0.28, 0.05, 1.0)
+            _rough_cache[_rk] = _make_image(
+                f"rgh_{kind}_{int(rough * 100)}",
+                np.repeat(_rv[:, :, None], 3, axis=2).astype(np.float32),
+                "Non-Color")
+        _rtex = nt.nodes.new("ShaderNodeTexImage")
+        _rtex.image = _rough_cache[_rk]
+        _rtex.extension = "REPEAT"
+        nt.links.new(mapping.outputs["Vector"], _rtex.inputs["Vector"])
+        nt.links.new(_rtex.outputs["Color"],
+                     bsdf.inputs["Roughness"])
     if normal_img is not None:
         ntex = nt.nodes.new("ShaderNodeTexImage")
         ntex.image = normal_img

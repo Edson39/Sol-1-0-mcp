@@ -5,11 +5,19 @@ hospedar no **Render** e adicionar como **conector personalizado no
 Claude** (pelo celular mesmo). Quem usa pede por imagem ou texto e
 recebe a prévia + link pra baixar o arquivo `.glb`.
 
-São **35 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
+São **81 categorias**: pessoa, carro, moto, animal, cadeira, sofá,
 objeto, avião, barco, bicicleta, robô, dinossauro, casa, árvore,
 guitarra, caminhão/ônibus, trem, helicóptero, foguete, tênis, drone,
 navio, mesa, luminária, prédio, controle, celular, TV/monitor,
-notebook, fone, geladeira, teclado, planta, hambúrguer e castelo —
+notebook, fone, geladeira, teclado, planta, hambúrguer, castelo,
+estante, cama, bateria, pizza, guarda-roupa, fogão, ventilador,
+skate, bola, mochila, relógio, micro-ondas, patinete, mala,
+capacete, garrafa, caneca, guarda-chuva, livro, chave,
+óculos, chapéu, quadro, relógio de parede, bota, câmera,
+violino, panela, trompete, cadeira gamer, ar-condicionado,
+máquina de lavar, aspirador, halteres, barraca, fogueira,
+microfone, saxofone, patins, carrinho de bebê, piano de cauda,
+computador, impressora, chinelo, submarino e esteira —
 com subtipos (picape, esportiva, scooter, trail, ave, lancha,
 sobrado, violão/elétrica...). Com
 imagem, ele identifica o que é e analisa cores/proporções daquela
@@ -20,7 +28,7 @@ foto pra montar o modelo o mais fiel possível.
 | Ferramenta | O que faz |
 |---|---|
 | `gerar_modelo_3d` | `imagem_base64` e/ou `descricao` (+ `categoria` opcional) → prévia (imagem) + link do `.glb`. Com `incluir_glb_base64: true`, devolve também o `.glb` em base64 em `structuredContent.glb_base64` (com `glb_tamanho_bytes`), pra embutir em HTML/jogo |
-| `listar_categorias` | Lista as 35 categorias e subtipos |
+| `listar_categorias` | Lista as 81 categorias e subtipos |
 | `status` | Servidor no ar, tempo ligado, modelos gerados |
 
 ## Como subir no Render (pelo celular)
@@ -35,6 +43,12 @@ foto pra montar o modelo o mais fiel possível.
 4. Em **Environment Variables**, adicione:
    - `MCP_TOKEN` = uma senha longa inventada por você (recomendado;
      sem ela, qualquer um com a URL usa o gerador)
+   - `GEMINI_API_KEY` = **opcional**. Com ela, uma IA de visão
+     (Gemini) analisa a imagem/descrição, diz o que é (categoria,
+     subtipo, cores por peça) e o gerador monta a partir disso.
+     Sem ela — ou se a IA falhar/bater limite — a identificação
+     cai automaticamente pro método de regras embutido. A chave
+     fica só na variável de ambiente do Render, nunca no código.
 5. **Create Web Service** e espere o build (a primeira vez demora:
    baixa o Blender, ~10–20 min no plano free).
 6. Quando ficar **Live**, sua URL é algo como
@@ -112,6 +126,9 @@ Peças móveis têm **pivô no eixo** com nome legível e extras
 `sol_tipo`/`sol_eixo_giro`: `Roda_Dianteira_Esquerda` (gira em Z),
 `Direcao`/`Direcao_Dianteira_*` (guidão/garfo ou kingpin),
 `Rotor_Principal`, `Rotor_1..4` (drone), `Helice`, `Volante`,
-`Pedais`. O resto é estático por material (`Carro_Principal`,
+`Pedais`, rodas de patinete/skate/mala e portas que abrem
+(geladeira, guarda-roupa, micro-ondas, forno, casa: animação
+`Sol_<porta>_abrir`). A raiz traz também colisão simples
+(`sol_colisao_caixa_m`/`sol_colisao_centro_m`). O resto é estático por material (`Carro_Principal`,
 `Moto_Vidro`...). LOD opcional: `SOL_LOD=1` gera também um
 `-lod.glb` decimado ao lado (padrão desligado).

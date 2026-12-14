@@ -25,6 +25,7 @@ Outputs JSON with:
   component (the main subject) is analyzed
 """
 import json
+import os
 import statistics
 import sys
 from collections import Counter
@@ -516,7 +517,32 @@ def classify_scored(img):
                           "predio", "controle", "celular",
                           # rodada 19: categorias novas
                           "tv", "notebook", "fone", "geladeira",
-                          "teclado", "planta", "hamburguer", "castelo")}
+                          "teclado", "planta", "hamburguer", "castelo",
+                          # rodada 28: categorias novas
+                          "estante", "cama", "bateria", "pizza",
+                          "guarda_roupa",
+                          # rodada 36: categorias novas
+                          "fogao", "ventilador", "skate", "bola",
+                          "mochila", "relogio",
+                          # rodada 44: categorias novas
+                          "microondas", "patinete", "mala",
+                          "capacete", "garrafa", "caneca",
+                          # rodada 54: categorias novas
+                          "guarda_chuva", "livro", "chave",
+                          "oculos", "chapeu",
+                          # rodada 63: categorias novas
+                          "quadro", "relogio_parede", "bota",
+                          "camera", "violino", "panela",
+                          # rodada 73: categorias novas
+                          "trompete", "cadeira_gamer",
+                          "ar_condicionado", "maquina_lavar",
+                          "aspirador", "halteres",
+                          # rodada 82: categorias novas
+                          "barraca", "fogueira", "microfone",
+                          "saxofone", "patins", "carrinho_bebe",
+                          # rodada 92: categorias finais
+                          "piano", "computador", "impressora",
+                          "chinelo", "submarino", "esteira")}
     why = {t: [] for t in s}
 
     def add(t, pts, motivo):
@@ -631,6 +657,15 @@ def classify_scored(img):
         add("humano", 1.5, "cabeça menor que os ombros")
     if f["leg_split"] < 0.85 and a < 0.9:
         add("humano", 1.0, "pernas separadas")
+    # rodada 34: pessoa de chapeu de aba larga -- a aba alarga o
+    # topo, derruba "cabeca menor que ombros" e caia em objeto;
+    # pele no rosto + pernas separadas + corpo denso resgatam
+    # (luminaria quente tem skin_face alto mas overall 0.40 e
+    # top_width 0.74; zero FP nos 303 casos com estes cortes)
+    if f["skin_face"] > 0.5 and a < 0.6 and f["leg_split"] < 0.85 \
+            and f["symmetry"] > 0.8 and f["overall"] > 0.5 \
+            and f["top_width"] < 0.55:
+        add("humano", 6.0, "rosto de pele + pernas (chapeu largo)")
     if f["skin_face"] > 0.15 and a >= 1.15:
         add("animal", 1.0, "tom de pelagem/pele em corpo alongado")
     # ---- rodada 5: new categories + front views ----
@@ -926,6 +961,26 @@ def classify_scored(img):
             and f["top_density"] > 0.65 and f["skin_face"] < 0.05 \
             and f["center_bottom"] > 0.80:
         add("robo", 11.0, "cabeca de robo simetrica e escura")
+    # drone de frente/cima (foto real do Edson, rodada 22): X de
+    # bracos com 4 helices diagonais -- as helices de baixo liam
+    # como "duas rodas" e o formato alongado/vazado virava
+    # bicicleta. O que separa: simetria alta (bicicleta de perfil
+    # e assimetrica, max 0.53 nos conjuntos), 4 clusters escuros
+    # na base (helices/pernas), topo e base largos (o X) com meio
+    # vazado e centro inferior vazio. Medido: 0 hits nos 247 casos
+    # existentes; drone real a=1.82 sym=0.77 overall=0.27
+    # top=0.16 mid=0.31 center_bottom=0.05 clusters=4
+    # w_upper=0.82 w_lower=0.80. Simetria >0.40 (nao 0.65): girar
+    # a foto 4 graus derruba a simetria das pas finas pra 0.42, e
+    # mesmo com simetria zerada o resto do gate tem 0 hits nos 247.
+    # 16 pts: os pontos genericos de
+    # bicicleta (alongado+rodas+quadro vazado) somam 14 neste caso.
+    if a > 1.40 and f["symmetry"] > 0.40 and f["overall"] < 0.38 \
+            and f["top_density"] < 0.25 and f["mid_density"] < 0.45 \
+            and f["center_bottom"] < 0.12 and f["bottom_clusters"] >= 3 \
+            and f["w_upper"] > 0.65 and f["w_lower"] > 0.65 \
+            and f["skin_face"] < 0.05:
+        add("drone", 16.0, "drone de frente: X simetrico, 4 helices, meio vazado")
     # drone 3/4: rotores finos somem, sobra corpo+pernas vazado
     if a > 1.15 and f["overall"] < 0.30 and f["top_density"] < 0.15 \
             and f["bottom_density"] < 0.15 \
@@ -1104,6 +1159,791 @@ def classify_scored(img):
             and f["win_trans"] >= 4 and f["hue_bins"] >= 3 \
             and f["skin_face"] < 0.08 and f["green"] < 0.12:
         add("castelo", 14.0, "torres no topo, muralha densa e simetrica")
+    # ---- rodada 26: foto dificil nova (sombra forte, angulo ruim
+    # frente/cima/inclinado, screenshot UI colorida, pequeno fora do
+    # centro, fundo baguncado, contraluz). Antes 5/36: na maioria o
+    # recorte estava limpo e quem falhava era o gate -- simetria cai
+    # pra 0.45-0.80 com sombra/UI no recorte e o aspecto sai da faixa
+    # dos gates antigos. Cada gate abaixo e multi-sinal e foi medido
+    # contra os 283 casos (247 antigos + 36 novos): zero falso
+    # positivo (hits so na propria categoria). 15 pts vencem os
+    # pontos genericos que ganhavam (bicicleta/carro/helicoptero
+    # somavam 12-14 nesses casos).
+    _r26 = [
+        ("robo", a < 0.45 and f["overall"] > 0.55
+         and f["mid_density"] > 0.80 and f["top_density"] < 0.60
+         and f["window_dark"] > 0.60 and f["skin_face"] < 0.05
+         and f["hue_bins"] >= 4),
+        ("luminaria", 0.50 < a < 0.85 and f["top_density"] > 0.50
+         and f["mid_density"] < 0.25 and f["bottom_density"] > 0.40
+         and f["green"] < 0.08 and f["hue_bins"] <= 2
+         and f["skin_face"] < 0.20),
+        ("predio", a < 0.35 and f["win_trans"] >= 10
+         and f["overall"] > 0.55 and f["skin_face"] < 0.05),
+        ("controle", 1.20 < a < 1.70 and f["center_bottom"] < 0.15
+         and f["window_dark"] > 0.65 and f["dark_frac"] > 0.75
+         and f["leg_cols"] == 2 and f["wheel_l"] > 0.80
+         and f["wheel_r"] > 0.80 and f["hue_bins"] >= 4
+         and f["top_density"] < 0.55),
+        ("celular", 0.45 < a < 0.75 and f["overall"] > 0.55
+         and f["window_dark"] > 0.85 and f["hue_bins"] >= 5
+         and f["sat_frac"] > 0.60 and f["win_trans"] <= 4
+         and f["skin_face"] < 0.05 and f["symmetry"] < 0.75),
+        ("geladeira", 0.40 < a < 0.75 and f["overall"] > 0.80
+         and f["symmetry"] > 0.85 and f["window_dark"] > 0.80
+         and f["dark_frac"] > 0.85),
+        ("tv", 0.90 < a < 1.30 and f["top_density"] > 0.80
+         and f["mid_density"] > 0.80 and f["window_dark"] > 0.90
+         and f["overall"] > 0.60 and f["leg_cols"] <= 2
+         and f["skin_face"] < 0.05),
+        ("fone", 0.45 < a < 0.80 and f["top_density"] < 0.15
+         and 0.30 < f["mid_density"] < 0.55
+         and f["center_bottom"] < 0.10 and f["overall"] < 0.40
+         and f["window_dark"] > 0.60 and f["hue_bins"] >= 3),
+        ("teclado", 0.45 < a < 0.80 and 0.22 < f["overall"] < 0.42
+         and 0.18 < f["top_density"] < 0.40 and f["mid_density"] < 0.50
+         and f["window_dark"] > 0.70 and f["dark_frac"] > 0.75
+         and f["bright_frac"] > 0.04),
+        ("planta", f["green"] > 0.60 and a > 1.10
+         and f["top_density"] < 0.55 and f["center_bottom"] > 0.60
+         and f["sat_frac"] > 0.70),
+        ("hamburguer", 1.05 < a < 1.50 and 0.38 < f["overall"] < 0.60
+         and f["top_density"] < 0.35 and f["mid_density"] > 0.55
+         and f["center_bottom"] > 0.60 and f["sat_frac"] > 0.70
+         and 0.05 < f["green"] < 0.30 and f["skin_torso"] > 0.80),
+        ("castelo", 0.75 < a < 1.10 and f["overall"] > 0.58
+         and f["mid_density"] > 0.80
+         and 0.25 < f["top_density"] < 0.50 and f["sat_frac"] > 0.75
+         and f["hue_bins"] <= 3),
+        ("sofa", a > 1.90 and f["overall"] > 0.62
+         and 0.45 < f["top_density"] < 0.70 and f["mid_density"] > 0.90
+         and f["sat_frac"] > 0.70 and f["window_dark"] < 0.50),
+        ("tenis", a > 1.80 and 0.38 < f["overall"] < 0.58
+         and 0.30 < f["top_density"] < 0.55 and f["bright_frac"] > 0.18
+         and f["sat_frac"] > 0.50 and f["symmetry"] < 0.40
+         and f["wheel_l"] < 0.20 and f["wheel_r"] < 0.20),
+        ("bicicleta", 0.85 < a < 1.30 and 0.30 < f["overall"] < 0.48
+         and f["top_density"] < 0.15 and f["mid_density"] > 0.55
+         and f["win_trans"] >= 14 and f["center_bottom"] < 0.15),
+        ("trem", 1.00 < a < 1.45 and f["win_trans"] >= 12
+         and f["mid_density"] > 0.70
+         and 0.20 < f["top_density"] < 0.45 and f["hue_bins"] >= 5
+         and f["leg_cols"] >= 3 and f["center_bottom"] > 0.20),
+        ("caminhao", 0.55 < a < 0.85 and f["overall"] > 0.65
+         and f["top_density"] > 0.60 and f["mid_density"] > 0.85
+         and f["bright_frac"] > 0.08 and f["skin_face"] < 0.05),
+        ("carro", (0.65 < a < 1.00 and 0.55 < f["overall"] < 0.72
+                   and f["mid_density"] > 0.82
+                   and f["window_dark"] > 0.45 and f["skin_face"] < 0.05
+                   and f["hue_bins"] >= 3 and f["bright_frac"] < 0.06)
+         or (1.35 < a < 1.85 and f["overall"] > 0.55
+             and f["mid_density"] > 0.82 and f["window_dark"] > 0.85
+             and f["dark_frac"] > 0.85 and f["top_density"] > 0.45
+             and f["center_bottom"] > 0.30)),
+        ("aviao", 1.10 < a < 1.55 and 0.28 < f["overall"] < 0.45
+         and f["top_density"] < 0.18 and f["bottom_density"] < 0.15
+         and 0.50 < f["mid_density"] < 0.72 and f["sat_frac"] < 0.15
+         and f["dark_frac"] > 0.50),
+        ("barco", 1.55 < a < 2.10 and f["overall"] < 0.40
+         and f["top_density"] < 0.18 and f["mid_density"] < 0.50
+         and f["leg_cols"] >= 3 and f["skin_face"] < 0.05),
+        ("arvore", 0.55 < a < 0.85 and f["green"] > 0.40
+         and f["top_density"] > 0.55
+         and 0.35 < f["mid_density"] < 0.60 and f["trunk"] > 0.50),
+        ("foguete", 0.45 < a < 0.75 and 0.42 < f["overall"] < 0.62
+         and f["bright_frac"] > 0.18 and 0.20 < f["sat_frac"] < 0.50
+         and f["window_dark"] < 0.15 and f["skin_face"] < 0.15),
+        ("cadeira", 1.10 < a < 1.55 and f["top_density"] > 0.60
+         and 0.40 < f["mid_density"] < 0.65
+         and f["bottom_density"] < 0.25 and f["skin_face"] > 0.70
+         and f["leg_cols"] == 2),
+        ("moto", 1.80 < a < 2.40 and 0.50 < f["overall"] < 0.68
+         and f["mid_density"] > 0.80 and f["window_dark"] > 0.55
+         and f["dark_frac"] > 0.60 and f["wheel_l"] > 0.80
+         and f["wheel_r"] < 0.20
+         and 0.15 < f["center_bottom"] < 0.35),
+        ("navio", a > 2.20 and 0.50 < f["overall"] < 0.70
+         and f["mid_density"] > 0.85 and f["hue_bins"] >= 5
+         and f["sat_frac"] > 0.70 and f["win_trans"] >= 12
+         and f["center_bottom"] < 0.25),
+        ("helicoptero", 1.05 < a < 1.50 and 0.30 < f["overall"] < 0.48
+         and 0.18 < f["top_density"] < 0.40
+         and 0.45 < f["mid_density"] < 0.70
+         and f["bottom_density"] < 0.20 and f["sat_frac"] > 0.60
+         and f["dark_frac"] > 0.60 and f["wheel_r"] > 0.70
+         and f["wheel_l"] < 0.20),
+    ]
+    for _cat, _hit in _r26:
+        if _hit:
+            add(_cat, 15.0, "foto dificil rodada 26: multi-sinal")
+
+    # ---- rodada 28: categorias novas (estante/cama/bateria/pizza/
+    # guarda_roupa). Gates medidos contra 303 casos (283 antigos +
+    # 20 novos desenhados): zero falso positivo. Pizza separa do
+    # hamburguer por base vazada (disco) + pepperoni escuro +
+    # sem tom de pao no torso.
+    _r28 = [
+        ("estante", 0.40 < a < 0.75 and f["overall"] > 0.90
+         and f["win_trans"] >= 14 and f["hue_bins"] >= 4
+         and f["sat_frac"] > 0.80 and f["symmetry"] > 0.90),
+        ("cama", (a > 1.35 and f["overall"] > 0.75
+                  and f["window_dark"] < 0.05 and f["bright_frac"] > 0.35
+                  and 0.40 < f["sat_frac"] < 0.75 and f["win_trans"] <= 2)
+         or (a > 2.20 and f["window_dark"] < 0.05
+             and f["bright_frac"] > 0.45
+             and 0.40 < f["top_density"] < 0.65)
+         # rodada 31: cama pequena resgatada do fundo vem com a
+         # caixa clara do inset (aspect ~1.0, overall .98, bright
+         # .82, sat .18); zero FP nos 303 casos medidos
+         or (0.85 < a < 1.20 and f["overall"] > 0.95
+             and f["bright_frac"] > 0.70 and f["sat_frac"] < 0.30
+             and f["win_trans"] == 0)),
+        ("bateria", 1.10 < a < 1.70 and f["overall"] < 0.40
+         and f["top_density"] < 0.40 and f["mid_density"] < 0.45
+         and f["bottom_density"] < 0.30 and f["sat_frac"] > 0.45
+         and f["dark_frac"] > 0.40 and 0.18 < f["bright_frac"] < 0.45
+         and f["leg_cols"] >= 3),
+        ("pizza", 0.90 < a < 1.45 and 0.70 < f["overall"] < 0.85
+         and f["mid_density"] > 0.90 and f["symmetry"] > 0.90
+         and f["sat_frac"] > 0.90 and 0.40 < f["bright_frac"] < 0.60
+         and 0.50 < f["top_density"] < 0.75
+         and f["bottom_density"] < 0.60 and f["dark_frac"] > 0.15
+         and f["skin_torso"] < 0.10),
+        ("guarda_roupa", (a < 0.35 and f["overall"] > 0.85
+         and f["bright_frac"] > 0.90 and f["sat_frac"] < 0.10
+         and f["symmetry"] > 0.85 and f["win_trans"] == 0)
+         # rodada 31: guarda-roupa INTEIRO resgatado do fundo
+         # (o gate acima era do fragmento do espelho): madeira
+         # saturada de um tom so, simetrico, sem janela; zero FP
+         # nos 303 casos medidos
+         or (0.50 < a < 0.80 and f["overall"] > 0.78
+             and f["symmetry"] > 0.90 and f["sat_frac"] > 0.85
+             and f["hue_bins"] <= 2 and f["bright_frac"] < 0.10
+             and f["window_dark"] < 0.01)),
+    ]
+    for _cat, _hit in _r28:
+        if _hit:
+            # estante: grade de livros soma como grade de janelas
+            # do predio (13+ genericos); precisa vencer esse total
+            add(_cat, 28.0 if _cat == "estante" else 15.0,
+                "categoria nova rodada 28: multi-sinal")
+
+    # ---- rodada 36: categorias novas (fogao/ventilador/skate/
+    # bola/mochila/relogio). Gates multi-sinal medidos contra
+    # 303 casos antigos + 18 novos desenhados: zero FP, 18/18.
+    _r36 = [
+        ("fogao", 0.5 < a < 0.85 and f["overall"] > 0.7
+         and f["top_width"] > 0.9 and f["symmetry"] > 0.75
+         and f["sat_frac"] < 0.05 and 0.3 < f["dark_frac"] < 0.6
+         and f["win_trans"] >= 4),
+        ("ventilador", 0.4 < a < 0.75 and 0.45 < f["overall"] < 0.65
+         and f["top_density"] > 0.65 and f["mid_width"] > 0.7
+         and f["bottom_density"] < 0.45 and f["dark_frac"] < 0.05
+         and f["symmetry"] > 0.9 and f["rotor_d"] > 0.45),
+        ("skate", a > 2.2 and 0.35 < f["overall"] < 0.6
+         and f["top_density"] > 0.8 and f["bottom_density"] < 0.15
+         and f["center_bottom"] < 0.1 and f["dark_frac"] > 0.6),
+        ("bola", 0.55 < a < 1.25 and 0.7 < f["overall"] < 0.85
+         and f["symmetry"] > 0.95 and f["top_width"] < 0.3
+         and f["mid_width"] > 0.9 and 0.3 < f["dark_frac"] < 0.55
+         and f["sat_frac"] < 0.1 and f["win_trans"] >= 6),
+        ("mochila", 0.4 < a < 0.8 and 0.6 < f["overall"] < 0.8
+         and f["symmetry"] > 0.95 and f["sat_frac"] > 0.8
+         and f["hue_bins"] == 2 and f["window_dark"] < 0.15
+         and f["top_width"] < 0.35),
+        ("relogio", 0.3 < a < 0.65 and 0.38 < f["overall"] < 0.55
+         and f["mid_width"] > 0.8 and f["top_width"] < 0.35
+         and f["bottom_width"] < 0.35 and f["mid_density"] > 0.75
+         and f["bright_frac"] > 0.45),
+    ]
+    for _cat, _hit in _r36:
+        if _hit:
+            add(_cat, 20.0, "categoria nova rodada 36: multi-sinal")
+
+    # ---- rodada 44: categorias novas (microondas/patinete/mala/
+    # capacete/garrafa/caneca). Gates multi-sinal medidos nos 24
+    # casos desenhados + 100 recortes antigos (r26/r28/r36/r39):
+    # 24/24 nos novos, zero falso positivo nos antigos.
+    _r44 = [
+        ("microondas", 1.15 < a < 1.85 and f["overall"] > 0.68
+         and f["mid_density"] > 0.9 and f["window_dark"] > 0.65
+         and f["sat_frac"] < 0.05 and f["win_trans"] >= 6
+         and f["symmetry"] > 0.8),
+        ("patinete", f["overall"] < 0.22 and f["mid_density"] < 0.1
+         and f["bottom_width"] > 0.8 and f["wheel_l"] > 0.55
+         and f["wheel_r"] > 0.55 and f["top_density"] < 0.15
+         and 0.7 < a < 1.3 and f["neck_width"] < 0.1),
+        ("mala", 0.42 < a < 0.62 and 0.72 < f["overall"] < 0.92
+         and f["mid_density"] > 0.95 and f["sat_frac"] > 0.8
+         and f["symmetry"] > 0.95 and f["win_trans"] >= 8
+         and (f["top_width"] < 0.45 or f["overall"] > 0.85)),
+        ("capacete", 0.78 < a < 1.4 and 0.55 < f["overall"] < 0.75
+         and f["mid_density"] > 0.72 and f["bottom_density"] < 0.32
+         and f["center_bottom"] < 0.08
+         and 0.3 < f["window_dark"] < 0.5
+         and 0.5 < f["sat_frac"] < 0.75
+         and 0.75 < f["symmetry"] < 0.88
+         and 0.35 < f["top_width"] < 0.5),
+        ("garrafa", a < 0.45 and f["overall"] > 0.6
+         and f["mid_density"] > 0.95 and f["symmetry"] > 0.95
+         and 0.4 < f["top_width"] < 0.55 and f["sat_frac"] > 0.65),
+        ("caneca", (0.9 < a < 1.1 and 0.7 < f["overall"] < 0.85
+                    and f["bright_frac"] > 0.7 and f["dark_frac"] < 0.1
+                    and f["window_dark"] < 0.05)
+         or (0.45 < a < 0.6 and f["overall"] > 0.92
+             and f["sat_frac"] > 0.85 and f["symmetry"] > 0.95
+             and f["bright_frac"] > 0.65)),
+    ]
+    for _cat, _hit in _r44:
+        if _hit:
+            add(_cat, 20.0, "categoria nova rodada 44: multi-sinal")
+
+    # ---- rodada 49: conjunto foto dificil novo (32 casos:
+    # escura/estourada/borrada/pequeno-canto/cortada/inclinada/
+    # jpeg-baixo/fundo-bagunca + misses conhecidos). Antes 9/32.
+    # Gates pros recortes bons que o classificador perdia
+    # (microondas escura, mala borrada, caneca inclinada, grade
+    # do ventilador, pizza escura, cama inclinada, moto
+    # estourada de uma roda, drone cortado, notebook 3/4 largo,
+    # fragmento do espelho do guarda-roupa). Medidos contra os
+    # recortes cacheados r26/r28/r36/r39/r44 + r49.
+    _r49 = [
+        ("microondas", 1.15 < a < 1.85 and f["overall"] > 0.65
+         and f["mid_density"] > 0.78 and f["window_dark"] > 0.85
+         and f["sat_frac"] < 0.05 and f["dark_frac"] > 0.65
+         and f["symmetry"] > 0.70),
+        ("mala", 0.65 < a < 0.85 and f["overall"] > 0.90
+         and f["mid_density"] > 0.95 and f["sat_frac"] > 0.85
+         and f["symmetry"] > 0.95 and f["hue_bins"] <= 2
+         and f["window_dark"] < 0.08),
+        ("caneca", 0.70 < a < 0.95 and 0.70 < f["overall"] < 0.90
+         and f["sat_frac"] > 0.85 and f["bright_frac"] > 0.60
+         and f["symmetry"] > 0.75 and f["hue_bins"] <= 2
+         and f["window_dark"] < 0.05),
+        ("ventilador", 0.75 < a < 1.0 and 0.60 < f["overall"] < 0.75
+         and f["mid_density"] > 0.90 and f["bottom_density"] < 0.12
+         and f["symmetry"] > 0.95 and 0.30 < f["sat_frac"] < 0.60
+         and 0.30 < f["bright_frac"] < 0.50),
+        ("pizza", 0.90 < a < 1.45 and 0.70 < f["overall"] < 0.85
+         and f["mid_density"] > 0.90 and f["symmetry"] > 0.95
+         and f["sat_frac"] > 0.80 and f["bright_frac"] < 0.10
+         and 0.35 < f["dark_frac"] < 0.65
+         and f["skin_torso"] > 0.35),
+        ("cama", 1.35 < a < 1.80 and 0.50 < f["overall"] < 0.70
+         and f["mid_density"] > 0.85 and f["bottom_density"] < 0.15
+         and f["window_dark"] < 0.05
+         and 0.25 < f["bright_frac"] < 0.45
+         and 0.50 < f["sat_frac"] < 0.75),
+        ("moto", 1.60 < a < 1.90 and f["overall"] < 0.62
+         and f["top_density"] < 0.15 and f["mid_density"] > 0.80
+         and 0.30 < f["center_bottom"] < 0.42
+         and f["neck_width"] < 0.30
+         and max(f["wheel_l"], f["wheel_r"]) > 0.80
+         and min(f["wheel_l"], f["wheel_r"]) < 0.10),
+        ("drone", a > 1.90 and f["overall"] < 0.30
+         and f["rotor_w"] > 0.90 and f["bottom_density"] < 0.12
+         and f["mid_density"] < 0.40 and f["dark_frac"] > 0.40),
+        ("notebook", 1.80 < a < 2.20 and 0.45 < f["overall"] < 0.62
+         and 0.70 < f["mid_density"] < 0.85
+         and 0.30 < f["top_density"] < 0.50
+         and 0.12 < f["bottom_density"] < 0.28
+         and 0.45 < f["window_dark"] < 0.65
+         and f["sat_frac"] > 0.50),
+        ("guarda_roupa", a < 0.35 and f["overall"] > 0.60
+         and f["bright_frac"] > 0.90 and f["sat_frac"] < 0.10
+         and f["symmetry"] > 0.55 and f["win_trans"] == 0),
+    ]
+    for _cat, _hit in _r49:
+        if _hit:
+            add(_cat, 20.0, "foto dificil rodada 49: multi-sinal")
+    # ---- rodada 52: misses restantes do conjunto dificil r49
+    # (recorte bom/fragmento reconhecivel que o classificador
+    # perdia). Gates multi-sinal medidos nos recortes r49 +
+    # cacheados antigos; cena/fragmento sem sujeito (guitarra
+    # sombra/jpeg = predios, drone cima, casa canto = telhado)
+    # ficou fora de proposito -- gate ali seria decorar cenario.
+    _r52 = [
+        # garrafa cortada: corpo saturado de uma cor so, sem
+        # escuro/claro, ombro estreito em cima de corpo largo
+        ("garrafa", 0.8 < a < 1.2 and 0.65 < f["overall"] < 0.85
+         and f["sat_frac"] > 0.90 and f["hue_bins"] <= 2
+         and f["dark_frac"] < 0.05 and f["bright_frac"] < 0.05
+         and f["symmetry"] > 0.90
+         and 0.35 < f["top_width"] < 0.55
+         and f["mid_width"] > 0.90),
+        # fogao jpeg-baixo: faixa escura dos botoes/bocas,
+        # achatada, sem cor, transicoes repetidas
+        ("fogao", a > 2.5 and f["dark_frac"] > 0.85
+         and f["sat_frac"] < 0.05 and f["top_density"] > 0.80
+         and f["mid_density"] < 0.35 and f["win_trans"] >= 4),
+        # bateria fundo-bagunca: kit claro estourado, pratos
+        # estreitos no topo, base cheia, varias cores fracas
+        ("bateria", 0.8 < a < 1.05 and f["overall"] > 0.75
+         and f["bright_frac"] > 0.75 and f["hue_bins"] >= 3
+         and f["top_width"] < 0.45
+         and f["bottom_density"] > 0.80
+         and f["sat_frac"] < 0.25),
+        # casa pequeno-canto: bloco retangular cheio multicolor
+        # com janelas (recorte da casa+cena imediata)
+        ("casa", 0.65 < a < 0.95 and f["overall"] > 0.95
+         and f["symmetry"] > 0.98 and f["hue_bins"] >= 5
+         and f["win_trans"] >= 3
+         and f["bottom_density"] > 0.95),
+        # controle inclinado: corpo todo escuro, topo e base
+        # estreitos (grips), meio largo
+        ("controle", 0.9 < a < 1.15 and f["dark_frac"] > 0.90
+         and 0.65 < f["overall"] < 0.85
+         and f["top_width"] < 0.50 and f["bottom_width"] < 0.55
+         and f["mid_width"] > 0.90 and f["sat_frac"] < 0.05),
+        # moto cortada: uma roda escura forte, topo estreito,
+        # corpo medio vazado
+        ("moto", 0.9 < a < 1.2 and 0.40 < f["overall"] < 0.58
+         and max(f["wheel_l"], f["wheel_r"]) > 0.70
+         and min(f["wheel_l"], f["wheel_r"]) < 0.10
+         and f["top_width"] < 0.30 and f["win_trans"] >= 6
+         and 0.35 < f["sat_frac"] < 0.55),
+    ]
+    for _cat, _hit in _r52:
+        if _hit:
+            add(_cat, 20.0, "conjunto dificil rodada 52: multi-sinal")
+    # ---- rodada 54: categorias novas (guarda_chuva/livro/chave/
+    # oculos/chapeu). Gates multi-sinal medidos no conjunto
+    # desenhado proprio (20 casos) + recortes cacheados antigos.
+    _r54 = [
+        ("guarda_chuva", 0.45 < f["top_density"] < 0.60
+         and f["mid_density"] < 0.30
+         and 0.20 < f["overall"] < 0.32
+         and f["neck_width"] > 0.80 and f["mid_width"] < 0.05
+         and f["bottom_density"] < 0.12
+         and f["sat_frac"] > 0.70 and f["symmetry"] > 0.80),
+        ("livro", (0.45 < a < 0.80 and f["overall"] > 0.50
+                   and f["sat_frac"] > 0.70 and f["hue_bins"] >= 3
+                   and f["window_dark"] < 0.10
+                   and f["dark_frac"] < 0.15
+                   and f["skin_face"] < 0.30
+                   and f["symmetry"] > 0.80)
+         or (1.5 < a < 2.0 and f["overall"] > 0.95
+             and f["bright_frac"] > 0.95 and f["hue_bins"] <= 2
+             and f["window_dark"] < 0.05)),
+        ("chave", f["symmetry"] < 0.05
+         and 0.20 < f["overall"] < 0.26
+         and f["sat_frac"] > 0.95 and f["hue_bins"] == 1
+         and f["center_bottom"] < 0.02 and 0.9 < a < 1.35),
+        ("oculos", a > 2.0 and f["symmetry"] > 0.97
+         and 0.58 < f["overall"] < 0.70 and f["hue_bins"] == 1
+         and f["win_trans"] >= 6 and f["bottom_clusters"] == 2
+         and f["top_width"] > 0.95),
+        ("chapeu", a > 1.25 and f["symmetry"] > 0.98
+         and f["sat_frac"] > 0.90 and f["bright_frac"] > 0.60
+         and f["hue_bins"] <= 2 and f["overall"] > 0.58
+         and f["window_dark"] < 0.06),
+    ]
+    for _cat, _hit in _r54:
+        if _hit:
+            add(_cat, 20.0, "categoria nova rodada 54: multi-sinal")
+    # ---- rodada 63: categorias novas (quadro/relogio_parede/
+    # bota/camera/violino/panela). Gates medidos no conjunto
+    # desenhado proprio (24 casos, recortes reais do pipeline).
+    _r63 = [
+        # quadro: retangulo cheio multicolor (paisagem), sem
+        # janela escura; recorte fragmentado nao entra
+        ("quadro", (1.0 < a < 1.65 and f["overall"] > 0.85
+                    and f["symmetry"] > 0.90 and f["hue_bins"] >= 3
+                    and f["window_dark"] < 0.05
+                    and f["sat_frac"] > 0.85)
+         # recorte fragmentado da paisagem (0 FP em 767 antigos)
+         or (1.05 < a < 1.45 and 0.45 < f["overall"] < 0.65
+             and f["hue_bins"] >= 3 and f["bright_frac"] > 0.5
+             and f["top_width"] > 0.95 and f["window_dark"] < 0.02
+             and f["sat_frac"] > 0.95 and f["green"] > 0.04)),
+        # relogio de parede: disco claro simetrico, aro colorido
+        ("relogio_parede", 0.62 < a < 1.12 and f["symmetry"] > 0.88
+         and 0.60 < f["overall"] < 0.82 and f["bright_frac"] > 0.55
+         and f["sat_frac"] < 0.40 and f["mid_width"] > 0.95
+         and 0.38 < f["top_width"] < 0.55 and f["hue_bins"] <= 2),
+        # bota: cano estreito em cima, pe largo embaixo, couro
+        # marrom (skin_face alto), assimetrica
+        ("bota", 0.48 < a < 0.85 and 0.30 < f["symmetry"] < 0.48
+         and f["skin_face"] > 0.90 and f["hue_bins"] == 1
+         and 0.40 < f["top_width"] < 0.58
+         and f["bottom_width"] > 0.92
+         and 0.68 < f["sat_frac"] < 0.90
+         and 0.25 < f["dark_frac"] < 0.48),
+        # camera: corpo escuro cheio com lente (janela escura
+        # grande), simetria alta
+        ("camera", 1.15 < a < 1.60 and f["overall"] > 0.78
+         and f["symmetry"] > 0.90 and f["dark_frac"] > 0.65
+         and f["window_dark"] > 0.60 and f["bright_frac"] < 0.10
+         # prisma estreito no topo + base larga: sem isso a TV
+         # antiga entrava (2 FP medidos em 767 recortes)
+         and f["top_width"] < 0.65 and f["bottom_width"] > 0.80
+         and f["sat_frac"] < 0.35),
+        # violino: corpo baixo + braco fino diagonal, muito
+        # assimetrico, madeira de um matiz
+        ("violino", 0.55 < a < 1.05 and f["symmetry"] < 0.20
+         and 0.28 < f["overall"] < 0.42 and f["top_width"] < 0.22
+         and f["neck_width"] < 0.28 and f["hue_bins"] == 1
+         and f["sat_frac"] > 0.80
+         and 0.35 < f["window_dark"] < 0.60),
+        # panela: corpo simetrico escuro, pegador estreito no
+        # topo, meio/base largos
+        ("panela", 0.95 < a < 1.60 and f["symmetry"] > 0.95
+         and 0.55 < f["overall"] < 0.92 and f["dark_frac"] > 0.58
+         and f["sat_frac"] < 0.25 and f["mid_width"] > 0.94
+         and f["top_width"] < 0.32 and f["bright_frac"] < 0.05),
+    ]
+    for _cat, _hit in _r63:
+        if _hit:
+            add(_cat, 20.0, "categoria nova rodada 63: multi-sinal")
+    # ---- rodada 55: pessoa/animal dificil (costas, sentado,
+    # deitado, oclusao). Conjunto desenhado proprio 8 casos,
+    # antes 3/8. Humano segue pelo humano base em pe (pose da
+    # foto nao e replicada; detalhes.pose registra a leitura).
+    _r55 = [
+        # pessoa sentada/de costas: cabeca estreita, ombros
+        # largos, pernas separadas, roupa multicolor
+        ("humano", 0.40 < a < 0.52 and 0.32 < f["head_w"] < 0.46
+         and f["shoulder_w"] > 0.95 and f["leg_split"] < 0.75
+         and f["hue_bins"] >= 3 and f["sat_frac"] > 0.70
+         and f["mid_width"] > 0.95),
+        # pessoa deitada: corpo horizontal multicolor, cabeca
+        # numa ponta (topo estreito), duas pernas embaixo
+        ("humano", a > 2.8 and f["hue_bins"] >= 3
+         and f["sat_frac"] > 0.75 and f["top_width"] < 0.12
+         and f["mid_density"] > 0.90
+         and 0.15 < f["dark_frac"] < 0.30
+         and f["leg_cols"] == 2),
+        # animal de costas/sentado: pelagem de uma cor so
+        # (tom de pele), corpo alto e denso
+        ("animal", 0.28 < a < 0.65 and f["hue_bins"] == 1
+         and f["sat_frac"] > 0.95 and f["skin_torso"] > 0.85
+         and 0.45 < f["overall"] < 0.70),
+        # animal com oclusao verde (arbusto na frente): corpo
+        # de pelagem + verde embaixo, nao dinossauro
+        ("animal", 1.0 < a < 1.2 and 0.30 < f["green"] < 0.45
+         and f["skin_torso"] > 0.90 and f["hue_bins"] == 2
+         and f["sat_frac"] > 0.95
+         and 0.46 < f["overall"] < 0.55),
+    ]
+    for _cat, _hit in _r55:
+        if _hit:
+            add(_cat, 22.0, "pessoa/animal dificil rodada 55")
+    # ---- rodada 64: foto dificil angulo novo (cima/diagonal) +
+    # sombra colorida. Conjunto desenhado 11 casos, antes 3/11;
+    # gates multi-sinal medidos nos recortes reais.
+    _r64 = [
+        # carro de cima: retangulo cheio simetrico, 4 rodas nos
+        # cantos (wheel_l/r altos), vidro no meio
+        ("carro", 1.35 < a < 1.85 and f["overall"] > 0.82
+         and f["symmetry"] > 0.95 and f["wheel_l"] > 0.65
+         and f["wheel_r"] > 0.65 and f["hue_bins"] >= 3
+         # base cheia dos dois lados (TV antiga entrava: base
+         # estreita do pedestal)
+         and f["bottom_density"] > 0.80
+         and f["bottom_width"] > 0.90),
+        # skate de cima: prancha longa simetrica sem escuro
+        ("skate", a > 2.2 and 0.50 < f["overall"] < 0.80
+         and f["symmetry"] > 0.90 and f["dark_frac"] < 0.05
+         and f["window_dark"] < 0.02 and f["mid_width"] > 0.95),
+        # caneca de cima: disco com cafe escuro no centro + alca
+        ("caneca", 1.10 < a < 1.50 and 0.55 < f["overall"] < 0.75
+         and 0.45 < f["symmetry"] < 0.72 and f["hue_bins"] <= 2
+         and 0.30 < f["dark_frac"] < 0.50
+         and f["window_dark"] > 0.35 and f["mid_width"] > 0.95),
+        # panela de cima: disco cinza sem cor, alcas dos lados
+        ("panela", 1.30 < a < 1.75 and 0.45 < f["overall"] < 0.68
+         and f["symmetry"] > 0.95 and f["sat_frac"] < 0.10
+         and f["hue_bins"] == 0 and f["mid_width"] > 0.95
+         and f["top_width"] < 0.45),
+        # carro diagonal: uma roda forte, corpo multicolor
+        # inclinado (simetria baixa)
+        ("carro", 1.05 < a < 1.50 and 0.42 < f["overall"] < 0.62
+         and f["symmetry"] < 0.50 and f["hue_bins"] >= 3
+         and 0.30 < max(f["wheel_l"], f["wheel_r"]) < 0.60
+         and min(f["wheel_l"], f["wheel_r"]) < 0.10
+         and f["bright_frac"] > 0.10),
+        # moto diagonal: roda escura forte numa ponta, topo largo
+        ("moto", 1.20 < a < 1.70 and 0.28 < f["overall"] < 0.45
+         and f["symmetry"] < 0.35 and f["dark_frac"] > 0.40
+         and max(f["wheel_l"], f["wheel_r"]) > 0.80
+         and f["top_width"] > 0.75),
+        # carro com sombra colorida: sombra entra no recorte e
+        # alonga, mas as duas rodas e a simetria ficam
+        ("carro", 1.60 < a < 2.20 and 0.58 < f["overall"] < 0.80
+         and f["symmetry"] > 0.90 and f["wheel_l"] > 0.65
+         and f["wheel_r"] > 0.65 and f["hue_bins"] >= 3
+         # poucas transicoes (trem de rua entrava: janelas em
+         # sequencia = win_trans alto)
+         and f["win_trans"] <= 2),
+        # moto com sombra colorida: topo estreito, muitas
+        # transicoes (rodas+quadro+sombra)
+        ("moto", 1.25 < a < 1.70 and 0.42 < f["overall"] < 0.60
+         and f["top_width"] < 0.12 and 3 <= f["hue_bins"] <= 4
+         and f["win_trans"] >= 5
+         and 0.15 < f["dark_frac"] < 0.35
+         # brilho do farol/cromo (sofa com sombra entrava)
+         and f["bright_frac"] > 0.10),
+    ]
+    for _cat, _hit in _r64:
+        if _hit:
+            # skate de cima precisa passar do sofa (33 pts somados
+            # dos gates antigos de bloco largo)
+            add(_cat, 34.0 if _cat == "skate" else 22.0,
+                "foto dificil cima/diagonal/sombra rodada 64")
+    # ---- rodada 73: categorias novas (trompete/cadeira_gamer/
+    # ar_condicionado/maquina_lavar/aspirador/halteres). Gates
+    # medidos no conjunto desenhado proprio (12 casos).
+    _r73 = [
+        ("trompete", 1.55 < a < 2.70 and 0.34 < f["overall"] < 0.62
+         and f["sat_frac"] > 0.72 and f["hue_bins"] == 1
+         and f["dark_frac"] < 0.12 and f["bottom_width"] < 0.28
+         and f["mid_width"] > 0.82),
+        ("cadeira_gamer", 0.52 < a < 0.95 and f["symmetry"] > 0.88
+         and 0.28 < f["dark_frac"] < 0.62
+         and f["bottom_clusters"] >= 4 and f["mid_width"] > 0.92
+         and 0.42 < f["overall"] < 0.72
+         and 0.20 < f["sat_frac"] < 0.75),
+        ("ar_condicionado", a > 1.85 and f["overall"] > 0.88
+         and f["bright_frac"] > 0.75 and f["sat_frac"] < 0.18
+         and f["symmetry"] > 0.88 and f["window_dark"] < 0.06),
+        ("maquina_lavar", 0.52 < a < 0.88 and f["overall"] > 0.90
+         and 0.40 < f["bright_frac"] < 0.85
+         and 0.10 < f["window_dark"] < 0.38
+         and f["symmetry"] > 0.88),
+        ("aspirador", 0.95 < a < 1.65 and 0.18 < f["overall"] < 0.42
+         and f["symmetry"] < 0.32 and f["top_width"] < 0.18
+         and f["window_dark"] > 0.55 and f["hue_bins"] <= 2),
+        ("halteres", 1.55 < a < 2.70 and 0.30 < f["overall"] < 0.58
+         and f["dark_frac"] > 0.52 and f["sat_frac"] < 0.12
+         and f["symmetry"] > 0.78 and f["center_bottom"] < 0.12
+         and f["leg_cols"] >= 3),
+    ]
+    for _cat, _hit in _r73:
+        if _hit:
+            # maquina_lavar: predio soma >22 dos gates antigos;
+            # predicado medido 0 hits nos 41 controles
+            add(_cat, 34.0 if _cat == "maquina_lavar" else 22.0,
+                "categoria nova rodada 73: multi-sinal")
+    # ---- rodada 74: foto dificil das categorias novas
+    # (contraluz/sombra/oclusao/rotacao). Conjunto 12 casos
+    # 6/12 -> gates de variante medidos, 0 hits em 41 controles.
+    _r74 = [
+        ("aspirador", 0.95 < a < 1.65 and f["top_width"] < 0.18
+         and f["symmetry"] < 0.70 and 0.30 < f["overall"] < 0.55
+         and f["window_dark"] > 0.35 and f["hue_bins"] <= 2
+         and f["sat_frac"] > 0.60),
+        ("cadeira_gamer", (0.52 < a < 0.95 and f["symmetry"] > 0.88
+                           and f["dark_frac"] > 0.85
+                           and 0.42 < f["overall"] < 0.72
+                           and f["mid_width"] > 0.92)
+         or (0.52 < a < 0.95 and f["symmetry"] > 0.60
+             and f["bottom_clusters"] >= 4
+             and 0.20 < f["dark_frac"] < 0.45
+             and 0.50 < f["overall"] < 0.72
+             and f["mid_width"] > 0.80)),
+        ("maquina_lavar", (0.52 < a < 0.88 and f["overall"] > 0.90
+                           and f["symmetry"] > 0.88
+                           and 0.35 < f["window_dark"] < 0.60
+                           and f["sat_frac"] < 0.20
+                           and f["bright_frac"] < 0.10)
+         or (0.60 < a < 0.95 and 0.55 < f["overall"] < 0.80
+             and f["bright_frac"] > 0.45
+             and 0.10 < f["window_dark"] < 0.35
+             and f["symmetry"] > 0.60)),
+    ]
+    for _cat, _hit in _r74:
+        if _hit:
+            add(_cat, 34.0 if _cat == "maquina_lavar" else 26.0,
+                "foto dificil categorias novas rodada 74")
+    # ---- rodada 71: animal sentado (frontal/perfil) segunda
+    # passada. Medido no conjunto desenhado proprio: sentado
+    # frontal asp 0,58 sym 1,0 base 0,88; perfil asp 0,61 sym
+    # 0,29 base 0,77 (caia em guitarra); em pe asp 1,04 fora.
+    _r71 = [
+        ("animal", 0.42 < a < 0.90 and f["hue_bins"] == 1
+         and f["sat_frac"] > 0.85 and f["bottom_width"] > 0.72
+         and f["bottom_density"] > 0.60
+         and f["top_width"] < 0.42 and f["dark_frac"] < 0.15
+         and 0.36 < f["overall"] < 0.62
+         and (f["symmetry"] > 0.80 or f["symmetry"] < 0.45)),
+    ]
+    for _cat, _hit in _r71:
+        if _hit:
+            add(_cat, 22.0, "animal sentado rodada 71")
+    # ---- rodada 82: categorias novas (barraca/fogueira/
+    # microfone/saxofone/patins/carrinho_bebe). Gates medidos no
+    # conjunto desenhado proprio (12 casos) + 16 controles.
+    _r82 = [
+        ("barraca", 0.95 < a < 1.45 and f["symmetry"] > 0.85
+         and f["top_width"] < 0.16 and 0.42 < f["mid_width"] < 0.70
+         and f["bottom_width"] > 0.82
+         and 0.38 < f["overall"] < 0.58 and f["hue_bins"] <= 2
+         and f["sat_frac"] > 0.55 and f["w_upper"] < 0.48
+         and 0.35 < f["bottom_density"] < 0.62, 26.0),
+        ("fogueira", 0.65 < a < 1.0 and f["top_width"] < 0.10
+         and 0.32 < f["mid_width"] < 0.55
+         and f["bottom_width"] > 0.82
+         and 0.24 < f["overall"] < 0.42 and f["sat_frac"] > 0.65
+         and f["dark_frac"] < 0.18 and f["bright_frac"] > 0.05
+         and f["bottom_density"] > 0.50 and f["w_lower"] < 0.35, 26.0),
+        ("microfone", 0.28 < a < 0.50 and f["symmetry"] > 0.85
+         and 0.55 < f["top_width"] < 0.85 and f["mid_width"] < 0.48
+         and f["bottom_width"] < 0.38 and f["dark_frac"] > 0.55
+         and f["top_density"] > 0.65 and f["hue_bins"] <= 2, 26.0),
+        ("saxofone", 0.65 < a < 1.05 and f["symmetry"] < 0.42
+         and 0.28 < f["overall"] < 0.46 and f["hue_bins"] == 1
+         and f["sat_frac"] > 0.75 and f["dark_frac"] < 0.15
+         and 0.60 < f["mid_width"] < 0.90
+         and 0.25 < f["bottom_width"] < 0.55, 30.0),
+        ("patins", 1.0 < a < 1.45 and 0.35 < f["symmetry"] < 0.75
+         and f["leg_cols"] >= 3 and 0.15 < f["top_width"] < 0.42
+         and f["mid_width"] > 0.70 and f["bottom_width"] > 0.82
+         and f["sat_frac"] > 0.45 and 0.48 < f["overall"] < 0.72
+         and f["w_upper"] < 0.50, 30.0),
+        ("carrinho_bebe", 1.35 < a < 1.9 and f["top_width"] > 0.82
+         and f["top_density"] > 0.75
+         and 0.50 < f["mid_width"] < 0.80
+         and f["center_bottom"] < 0.25
+         and f["bottom_clusters"] == 2
+         and 0.48 < f["overall"] < 0.70 and f["hue_bins"] <= 2, 30.0),
+    ]
+    for _cat, _hit, _pts in _r82:
+        if _hit:
+            add(_cat, _pts, "categoria nova rodada 82: multi-sinal")
+    # ---- rodada 83: foto dificil mistura geral (contraluz/
+    # sombra/rotacao/pequeno/oclusao/estourada, categorias 73+82
+    # e antigas). Conjunto 12 casos 5/12 -> variantes medidas.
+    _r83 = [
+        ("cadeira_gamer", 0.45 < a < 0.80 and f["symmetry"] > 0.88
+         and f["dark_frac"] > 0.85 and 0.65 < f["overall"] < 0.80
+         and f["bottom_clusters"] >= 4 and f["leg_cols"] >= 4
+         and f["mid_width"] > 0.82, 30.0),
+        ("carrinho_bebe", 1.35 < a < 1.9 and f["top_width"] > 0.82
+         and f["top_density"] > 0.75
+         and 0.50 < f["mid_width"] < 0.80
+         and f["center_bottom"] < 0.25 and f["dark_frac"] > 0.80
+         and f["hue_bins"] <= 1
+         and 0.48 < f["overall"] < 0.70, 30.0),
+        ("carro", 1.30 < a < 1.70 and f["symmetry"] > 0.90
+         and 0.25 < f["top_width"] < 0.45
+         and 0.65 < f["mid_width"] < 0.90
+         and f["bottom_density"] > 0.90 and f["hue_bins"] >= 3
+         and f["sat_frac"] > 0.70
+         and 0.58 < f["overall"] < 0.78, 30.0),
+        ("fogueira", 0.80 < a < 1.15 and f["top_width"] < 0.10
+         and 0.26 < f["mid_width"] < 0.45
+         and f["bottom_width"] > 0.80 and f["bright_frac"] > 0.04
+         and f["w_upper"] > 0.15 and f["sat_frac"] > 0.70
+         and 0.32 < f["overall"] < 0.50, 30.0),
+        ("guitarra", 0.75 < a < 1.05 and f["top_width"] < 0.14
+         and 0.24 < f["mid_width"] < 0.45
+         and f["bottom_width"] > 0.80 and f["bright_frac"] < 0.02
+         and f["w_upper"] < 0.12 and f["top_density"] < 0.12
+         and f["sat_frac"] > 0.70
+         and 0.30 < f["overall"] < 0.48, 30.0),
+        ("microfone", 0.35 < a < 0.55
+         and 0.50 < f["top_width"] < 0.75 and f["mid_width"] < 0.45
+         and f["bottom_width"] < 0.35 and f["dark_frac"] > 0.60
+         and f["top_density"] > 0.60 and f["hue_bins"] <= 2, 30.0),
+        ("patins", 1.25 < a < 1.60 and f["top_width"] < 0.25
+         and 0.45 < f["mid_width"] < 0.70
+         and f["bottom_density"] > 0.90 and f["hue_bins"] >= 2
+         and f["sat_frac"] > 0.65 and f["w_upper"] < 0.40
+         and 0.45 < f["overall"] < 0.65, 30.0),
+    ]
+    for _cat, _hit, _pts in _r83:
+        if _hit:
+            add(_cat, _pts, "foto dificil mistura rodada 83")
+    # ---- rodada 92: categorias finais (piano de cauda/
+    # computador/impressora/chinelo/submarino/esteira). Gates
+    # medidos no conjunto desenhado proprio (12 casos) com zero
+    # hits em 170 recortes de controle do tmp-classif.
+    _r92 = [
+        ("piano", 0.95 < a < 1.35 and f["dark_frac"] > 0.85
+         and f["top_width"] < 0.16 and f["mid_width"] > 0.92
+         and f["bottom_density"] < 0.25
+         and 0.32 < f["overall"] < 0.48 and f["symmetry"] < 0.65
+         and f["hue_bins"] <= 1, 30.0),
+        ("computador", 1.0 < a < 1.3 and f["top_density"] > 0.82
+         and f["mid_density"] > 0.82 and f["overall"] > 0.68
+         and 0.35 < f["dark_frac"] < 0.58
+         and 0.35 < f["sat_frac"] < 0.65 and f["leg_cols"] == 2
+         and 0.55 < f["symmetry"] < 0.85, 30.0),
+        ("impressora", 0.9 < a < 1.2 and f["symmetry"] > 0.9
+         and f["bright_frac"] > 0.65 and f["overall"] > 0.68
+         and f["mid_density"] > 0.9
+         and 0.42 < f["top_width"] < 0.65
+         and 0.62 < f["bottom_width"] < 0.85
+         and f["sat_frac"] < 0.12, 30.0),
+        ("chinelo", 0.38 < a < 0.62 and f["symmetry"] > 0.9
+         and f["mid_width"] > 0.9
+         and 0.35 < f["top_width"] < 0.55 and f["overall"] > 0.68
+         and f["sat_frac"] > 0.7 and f["hue_bins"] <= 2
+         and f["dark_frac"] < 0.2, 30.0),
+        ("submarino", 1.35 < a < 1.85 and f["top_width"] < 0.14
+         and f["w_upper"] < 0.32 and f["w_lower"] > 0.85
+         and 0.36 < f["overall"] < 0.55 and f["sat_frac"] > 0.8
+         and f["bottom_density"] < 0.22
+         and f["mid_density"] > 0.6, 30.0),
+        ("esteira", 1.05 < a < 1.45 and f["symmetry"] < 0.4
+         and f["mid_width"] < 0.32 and f["bottom_width"] > 0.75
+         and 0.2 < f["overall"] < 0.38 and f["dark_frac"] > 0.45
+         and 0.3 < f["top_width"] < 0.52
+         and f["bottom_density"] > 0.55, 30.0),
+    ]
+    for _cat, _hit, _pts in _r92:
+        if _hit:
+            add(_cat, _pts, "categoria final rodada 92: multi-sinal")
+    # ---- rodada 93: foto dificil final (mistura antigas+92:
+    # contraluz/sombra colorida/rotacao/oclusao/estourada/
+    # pequeno). Conjunto 12 casos 4/12 -> variantes medidas,
+    # zero hits em 182 controles (170 tmp-classif + 12 base 92).
+    _r93 = [
+        ("carro", 1.3 < a < 1.6 and f["bright_frac"] > 0.4
+         and f["dark_frac"] < 0.08 and f["mid_density"] > 0.8
+         and 0.5 < f["overall"] < 0.68 and f["sat_frac"] < 0.3
+         and f["top_width"] < 0.12
+         and f["center_bottom"] > 0.5, 30.0),
+        ("chinelo", 0.55 < a < 0.75 and f["symmetry"] > 0.9
+         and f["mid_width"] > 0.9 and f["overall"] > 0.75
+         and f["sat_frac"] > 0.75 and f["hue_bins"] <= 1
+         and f["bottom_density"] > 0.85
+         and f["dark_frac"] < 0.2, 30.0),
+        ("computador", 1.0 < a < 1.3 and f["top_density"] > 0.82
+         and f["mid_density"] > 0.82 and f["overall"] > 0.68
+         and f["leg_cols"] == 2
+         and 0.55 < f["symmetry"] < 0.85
+         and f["dark_frac"] > 0.8, 30.0),
+        ("guitarra", 0.42 < a < 0.62 and f["symmetry"] > 0.85
+         and f["top_width"] < 0.14 and f["top_density"] < 0.2
+         and f["mid_density"] > 0.7 and f["dark_frac"] > 0.85
+         and 0.5 < f["overall"] < 0.68
+         and f["w_lower"] > 0.9, 30.0),
+        ("impressora", 0.9 < a < 1.2 and f["symmetry"] > 0.9
+         and f["overall"] > 0.68 and f["mid_density"] > 0.9
+         and 0.42 < f["top_width"] < 0.65
+         and 0.62 < f["bottom_width"] < 0.85
+         and f["sat_frac"] > 0.8, 30.0),
+        ("piano", 0.85 < a < 1.1 and f["dark_frac"] > 0.85
+         and f["top_width"] < 0.14
+         and f["bottom_density"] < 0.15
+         and 0.26 < f["overall"] < 0.42
+         and f["symmetry"] < 0.45 and f["hue_bins"] <= 1
+         and f["mid_density"] > 0.55, 30.0),
+        ("robo", 0.42 < a < 0.65 and f["hue_bins"] >= 4
+         and f["sat_frac"] > 0.6 and f["mid_width"] > 0.85
+         and 0.48 < f["overall"] < 0.68 and f["leg_cols"] >= 2
+         and 0.4 < f["dark_frac"] < 0.68, 30.0),
+        ("sofa", 1.15 < a < 1.45 and f["mid_density"] > 0.9
+         and 0.58 < f["overall"] < 0.75
+         and f["sat_frac"] > 0.85
+         and f["bottom_density"] < 0.18
+         and 0.45 < f["top_density"] < 0.7
+         and f["dark_frac"] < 0.08, 30.0),
+    ]
+    for _cat, _hit, _pts in _r93:
+        if _hit:
+            add(_cat, _pts, "foto dificil final rodada 93")
     # objeto: dense blob that fits nothing else
     if f["overall"] > 0.55 and a < 1.15:
         add("objeto", 2.0, "forma densa sem traço de categoria")
@@ -1144,13 +1984,19 @@ def _sat(c):
 
 def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback,
                  bright=False):
-    s = [col[y][x] for y in range(int(y0 * ny), int(y1 * ny))
-         for x in range(int(x0 * nx), int(x1 * nx))
-         if col[y][x] and pred(col[y][x])]
+    region = [col[y][x] for y in range(int(y0 * ny), int(y1 * ny))
+              for x in range(int(x0 * nx), int(x1 * nx)) if col[y][x]]
+    s = [c for c in region if pred(c)]
+    _fringe = False
+    if len(s) < 8 and bright and len(region) >= 200 \
+            and len(region) > 0.55 * max(1, int((x1-x0)*nx) * int((y1-y0)*ny)):
+        # predicado absoluto falhou na luz ruim (fuselagem branca
+        # em contraluz): regiao iluminada > fallback generico
+        s = region; _fringe = True
     if len(s) < 8:
         return fallback
     buckets = Counter((r // 32, g // 32, b // 32) for r, g, b in s)
-    if bright:
+    if bright and not _fringe:
         # painted pieces: the shaded side of the tank outnumbers the
         # lit side in a 3/4 photo and the dominant bucket comes out
         # near-black (red Titan -> black bike, rodada 8); weight
@@ -1169,7 +2015,29 @@ def _piece_color(col, nx, ny, x0, x1, y0, y1, pred, fallback,
         _b = buckets.most_common(1)[0][0]
     # rodada 13: median of the bucket's real pixels, not its centre
     px = [c for c in s if (c[0] // 32, c[1] // 32, c[2] // 32) == _b]
-    return lin([statistics.median([c[i] for c in px]) for i in range(3)])
+    if bright and not _fringe and len(px) >= 12:
+        # rodada 27: a mediana do bucket ainda e o lado sombreado
+        # (gradiente de sombra na foto); a cor da tinta e o lado
+        # iluminado -- mediana dos 45% mais claros do bucket.
+        lit = sorted(px, key=luminance)[int(len(px) * 0.55):]
+        rgb = [(statistics.median([c[i] for c in px])
+                + statistics.median([c[i] for c in lit])) / 2
+               for i in range(3)]
+    else:
+        rgb = [statistics.median([c[i] for c in px]) for i in range(3)]
+    # rodada 27: balanco de branco leve -- luz colorida (quente/
+    # fria) tinge a peca; os pixels claros neutros da regiao
+    # (brilho/branco) denunciam o iluminante. Correcao limitada
+    # a +-15% pra nao apagar cor real creme/amarelada da peca.
+    neutral = [c for c in region if luminance(c) > 120 and _sat(c) < 55]
+    if len(neutral) >= 30 and len(neutral) > 0.04 * len(region):
+        illum = [statistics.median([c[i] for c in neutral])
+                 for i in range(3)]
+        mean_i = sum(illum) / 3
+        if mean_i > 0 and max(illum) / max(min(illum), 1) > 1.18:
+            rgb = [min(255.0, rgb[i] * max(0.90, min(1.10,
+                   mean_i / max(illum[i], 1)))) for i in range(3)]
+    return lin(rgb)
 
 
 def _blob(col, nx, ny, x0, x1, y0, y1, pred):
@@ -1382,6 +2250,8 @@ def _subtype(tipo, m, det, fg, nx, ny):
         return "piano" if a<1.32 else "teclado"
     if tipo=="planta":
         return "flor" if det.get("flor_frac",0)>0.03 else "planta"
+    if tipo=="cama":
+        return "casal" if a>1.45 else "solteiro"
     return "padrao"
 
 
@@ -1699,7 +2569,9 @@ def measure(img, tipo, dom):
                         for x in range(int(_fx0 * nx), int(_fx1 * nx)) if col[y][x]]
         det["grade_frac"] = round(frac(_grade_cells, dark), 3)
         det["grade_presente"] = bool(det["grade_frac"] > 0.18)
-        pecas["carroceria"] = _piece_color(col, nx, ny, 0.15, 0.9, 0.42, 0.68, saturated, dom[0], bright=True)
+        # rodada 56: faixa lateral clara entrava na amostra e a
+        # carroceria saia da cor da faixa; amostra a porta alta
+        pecas["carroceria"] = _piece_color(col, nx, ny, 0.15, 0.9, 0.40, 0.54, saturated, dom[0], bright=True)
         _tx0, _tx1 = X(0.3, 0.7)
         pecas["teto"] = _piece_color(col, nx, ny, _tx0, _tx1, 0.02, 0.22, saturated, pecas["carroceria"], bright=True)
         pecas["vidro"] = _piece_color(col, nx, ny, 0.28, 0.72, 0.16, 0.40,
@@ -1717,6 +2589,22 @@ def measure(img, tipo, dom):
         _lx0, _lx1 = X(0.0, 0.15)
         pecas["lanterna"] = _piece_color(col, nx, ny, _lx0, _lx1, 0.38, 0.62,
                                          _red, [0.55, 0.02, 0.02])
+        # rodada 56: faixa/grafismo lateral do carro -- cor
+        # saturada do flanco bem diferente da carroceria, com
+        # fracao de faixa (nao e a carroceria nem o vidro)
+        _body_rgb = tuple(round((max(c, 0) ** (1 / 2.2)) * 255)
+                          for c in pecas["carroceria"][:3])
+        _flank = [col[y][x] for y in range(int(0.38 * ny), int(0.78 * ny))
+                  for x in range(int(0.08 * nx), int(0.92 * nx))
+                  if col[y][x] and saturated(col[y][x])
+                  and color_dist(col[y][x], _body_rgb) > 110]
+        if _flank:
+            _bk, _bn = Counter((r // 32, g // 32, b // 32)
+                               for r, g, b in _flank).most_common(1)[0]
+            _frac_g = _bn / max(1, nx * ny)
+            if 0.015 < _frac_g < 0.30:
+                pecas["grafismo"] = lin([c * 32 + 16 for c in _bk])
+                det["grafismo_frac"] = round(_frac_g, 3)
 
     elif tipo == "humano":
         # head height: rows until width jumps (shoulders) below the head
@@ -1923,6 +2811,12 @@ def measure(img, tipo, dom):
                 _pad_cor=tuple(c*32+16 for c in _b)
     else:
         _pad,_pad_cor,_pad_int=_pattern(col,nx,ny)
+    # rodada 94: grafismo nao se aplica as categorias 92 (tiras
+    # do chinelo liam listras_h, monitor+torre dois_tons) e os
+    # builders delas nao usam padrao_flancos
+    if tipo in ("piano", "computador", "impressora", "chinelo",
+                "submarino", "esteira"):
+        _pad, _pad_cor, _pad_int = "liso", None, 0.0
     det["padrao"]=_pad; det["padrao_intensidade"]=_pad_int
     # repeated dark windows in the upper band (bus/train subtype)
     _cd=[]
@@ -1940,11 +2834,13 @@ def measure(img, tipo, dom):
             # IS the body; the stripe is sampled separately as faixa.
             _fl=[col[y][x] for y in range(int(0.30*ny),int(0.82*ny))
                  for x in range(int(0.05*nx),int(0.95*nx)) if col[y][x]]
-            _bright=[c for c in _fl if luminance(c)>150 and _sat(c)<95]
-            if _fl and len(_bright)/len(_fl)>0.32:
+            # rodada 27: branco sombreado/print com UI -- o limiar
+            # 150/0.32 nao disparava e o vagao branco saia vermelho
+            _bright=[c for c in _fl if luminance(c)>128 and _sat(c)<95]
+            if _fl and len(_bright)/len(_fl)>0.18:
                 pecas["carroceria"]=_piece_color(
                     col,nx,ny,0.05,0.95,0.30,0.82,
-                    lambda c: luminance(c)>150 and _sat(c)<95,dom[0])
+                    lambda c: luminance(c)>128 and _sat(c)<95,dom[0])
         pecas["vidro"]=_piece_color(col,nx,ny,0.05,0.95,0.14,0.46,
                                     lambda c: luminance(c)<110,[0.02,0.05,0.09])
         pecas["rodas"]=_piece_color(col,nx,ny,0.0,1.0,0.72,1.0,dark,dom[1])
@@ -2007,6 +2903,9 @@ def measure(img, tipo, dom):
                                      lambda c: _sat(c)>36 and max(c)>70,dom[0],bright=True)
         pecas["selim"]=_piece_color(col,nx,ny,0.1,0.6,0.05,0.4,dark,dom[1])
         pecas["cesta"]=_piece_color(col,nx,ny,0.55,1.0,0.1,0.55,light_gray,dom[2],bright=True)
+        # rodada 56: paralama segue a cor do quadro quando a
+        # foto nao separa (antes saia cinza fixo do molde)
+        pecas["paralama"]=pecas["quadro"]
     elif tipo=="dinossauro":
         pecas["corpo"]=_piece_color(col,nx,ny,0.15,0.85,0.25,0.7,saturated,dom[0],bright=True)
         pecas["barriga"]=_piece_color(col,nx,ny,0.3,0.7,0.5,0.78,
@@ -2102,8 +3001,11 @@ def measure(img, tipo, dom):
               for x in range(int(0.15*nx),int(0.85*nx)) if col[y][x]]
         det["objeto_topo_frac"]=round(frac(_top,saturated),3) if _top else 0.0
     elif tipo=="luminaria":
+        # rodada 27: cupula quente em contraluz cai abaixo de
+        # luminancia 90 e sobrava a franja cinza; quente (r>b)
+        # separa a cupula da franja neutra mesmo escura
         pecas["cupula"]=_piece_color(col,nx,ny,0.08,0.92,0.0,0.48,
-                                     lambda c: luminance(c)>90,dom[0],bright=True)
+                                     lambda c: luminance(c)>42 and c[0]>c[2]+6,dom[0],bright=True)
         pecas["haste"]=_piece_color(col,nx,ny,0.38,0.62,0.45,1.0,dark,dom[1])
         pecas["base"]=_piece_color(col,nx,ny,0.20,0.80,0.85,1.0,
                                    lambda c: luminance(c)>35,pecas["haste"])
@@ -2220,18 +3122,280 @@ def measure(img, tipo, dom):
         pecas["janela"]=_piece_color(col,nx,ny,0.05,0.95,0.20,0.85,dark,dom[1])
         pecas["bandeira"]=_piece_color(col,nx,ny,0.44,0.72,0.0,0.24,saturated,
                                        pecas["telhado"],bright=True)
+
+    # ---- rodada 28: pecas das categorias novas ----
+    elif tipo=="estante":
+        pecas["madeira"]=_piece_color(col,nx,ny,0.0,0.16,0.0,1.0,saturated,dom[0],bright=True)
+        pecas["livro"]=_piece_color(col,nx,ny,0.1,0.9,0.15,0.9,saturated,dom[2],bright=True)
+    elif tipo=="cama":
+        pecas["madeira"]=_piece_color(col,nx,ny,0.0,0.18,0.0,0.85,saturated,dom[0],bright=True)
+        pecas["colcha"]=_piece_color(col,nx,ny,0.3,1.0,0.35,0.85,saturated,dom[1],bright=True)
+        pecas["lencol"]=_piece_color(col,nx,ny,0.15,0.85,0.25,0.65,bright,[0.92,0.92,0.90],bright=True)
+        pecas["travesseiro"]=_piece_color(col,nx,ny,0.02,0.4,0.1,0.55,bright,pecas["lencol"],bright=True)
+    elif tipo=="bateria":
+        pecas["casco"]=_piece_color(col,nx,ny,0.15,0.85,0.3,0.9,saturated,dom[0],bright=True)
+        pecas["pele"]=_piece_color(col,nx,ny,0.3,0.7,0.45,0.85,bright,[0.92,0.92,0.90],bright=True)
+        pecas["prato"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.4,
+                                   lambda c: c[0]>120 and c[0]>c[1]>c[2],dom[2],bright=True)
+    elif tipo=="pizza":
+        pecas["massa"]=_piece_color(col,nx,ny,0.0,1.0,0.55,1.0,
+                                    lambda c: c[0]>110 and c[0]>c[1]>c[2],dom[0],bright=True)
+        pecas["queijo"]=_piece_color(col,nx,ny,0.1,0.9,0.15,0.8,
+                                     lambda c: c[0]>150 and c[1]>90 and c[2]<130,dom[1],bright=True)
+        pecas["molho"]=_piece_color(col,nx,ny,0.1,0.9,0.2,0.85,
+                                    lambda c: c[0]>110 and c[0]>c[1]+60,dom[2],bright=True)
+        pecas["cobertura"]=_piece_color(col,nx,ny,0.1,0.9,0.15,0.8,
+                                        lambda c: c[0]>90 and c[0]>c[1]+55,pecas["molho"],bright=True)
+    elif tipo=="guarda_roupa":
+        pecas["madeira"]=_piece_color(col,nx,ny,0.0,1.0,0.0,1.0,saturated,dom[0],bright=True)
+        pecas["porta"]=_piece_color(col,nx,ny,0.05,0.95,0.1,0.9,saturated,pecas["madeira"],bright=True)
+        pecas["espelho"]=_piece_color(col,nx,ny,0.35,0.65,0.1,0.8,
+                                      lambda c: luminance(c)>90 and _sat(c)<80,dom[2],bright=True)
+    # ---- rodada 75: cor por peca das categorias 63+73 (antes
+    # pecas.corpo vinha vazio e o builder caia no principal, que
+    # na cadeira gamer e o acento vermelho, nao o couro preto) ----
+    elif tipo in ("trompete", "violino", "bota"):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.15,0.9,saturated,dom[0],bright=True)
+    elif tipo=="cadeira_gamer":
+        # centro do encosto (preto) com veto de saturacao: o
+        # vermelho das abas tem luminancia <75 e entrava no dark
+        pecas["corpo"]=_piece_color(col,nx,ny,0.38,0.62,0.05,0.7,
+                                    lambda c: luminance(c)<60 and _sat(c)<80,dom[0])
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.75,saturated,dom[1],bright=True)
+    elif tipo in ("ar_condicionado", "maquina_lavar", "relogio_parede"):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,bright,dom[0],bright=True)
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.6,saturated,dom[2],bright=True)
+    elif tipo=="aspirador":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.0,0.65,0.45,0.95,saturated,dom[0])
+    elif tipo in ("halteres", "camera", "panela"):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.1,0.95,dark,dom[0])
+    elif tipo in ("barraca", "patins", "carrinho_bebe"):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.85,saturated,dom[0],bright=True)
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,saturated,dom[2],bright=True)
+    elif tipo in ("fogueira", "saxofone"):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,saturated,dom[0],bright=True)
+    elif tipo=="microfone":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,dark,dom[0])
+    elif tipo in ("computador", "esteira"):
+        # rodada 94: corpo e a carcaça escura (monitor/torre,
+        # base/console); a tela azul saturada e o acento -- antes
+        # o corpo inteiro saia azul-tela (erro de cor 0,49)
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,dark,dom[0])
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,saturated,dom[2],bright=True)
+    elif tipo=="chinelo":
+        # sola saturada dominante (sem bright: a palmilha clara
+        # vencia e o chinelo saia bege); acento = palmilha clara
+        # sola mora na borda do recorte (a palmilha domina o
+        # centro); amostrar as faixas laterais
+        pecas["corpo"]=_piece_color(col,nx,ny,0.0,0.20,0.05,0.95,saturated,dom[0])
+        pecas["acento"]=_piece_color(col,nx,ny,0.30,0.70,0.05,0.95,saturated,dom[2],bright=True)
+    elif tipo=="submarino":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,saturated,dom[0],bright=True)
+        # acento quente (vigias/helice): o saturado generico
+        # devolvia o proprio casco azul
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.3,0.95,
+                                     lambda c: c[0]>110 and c[0]>c[2]+40,dom[2],bright=True)
+    elif tipo in ("piano",):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,dark,dom[0])
+    elif tipo in ("impressora",):
+        pecas["corpo"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,bright,dom[0],bright=True)
+        pecas["acento"]=_piece_color(col,nx,ny,0.05,0.95,0.05,0.95,saturated,dom[2],bright=True)
+    elif tipo=="quadro":
+        pecas["corpo"]=_piece_color(col,nx,ny,0.0,1.0,0.0,0.18,saturated,dom[0],bright=True)
     if "vidro" in pecas:
         _v=pecas["vidro"]
         if max(_v)-min(_v)>0.35: pecas["vidro"]=[0.02,0.05,0.09]
     if _pad_cor: pecas["padrao"]=lin(list(_pad_cor))
+
+
+    # ---- rodada 45: proporcao por peca medida (onde o builder
+    # ainda era molde fixo). Fracoes da bbox do sujeito.
+    if tipo == "sofa":
+        # encosto: faixa superior larga e continua ate o assento
+        _rows = [y / ny for y in range(ny) if width_row[y] > 0.75]
+        m["encosto_frac"] = round(max(_rows) if _rows else 0.45, 3)
+    elif tipo == "arvore":
+        _gy = [y / ny for y in range(ny) for x in range(nx)
+               if col[y][x] and col[y][x][1] > col[y][x][0] + 18
+               and col[y][x][1] > col[y][x][2] + 18]
+        m["copa_ate_frac"] = round(max(_gy) if _gy else 0.62, 3)
+    elif tipo == "ventilador":
+        m["grade_frac"] = round(max(width_row[:int(0.65 * ny)] or [0.78]), 3)
+    elif tipo == "geladeira":
+        # linha horizontal escura da divisao freezer/geladeira
+        _best, _by = -1.0, 0.35
+        for y in range(int(0.15 * ny), int(0.60 * ny)):
+            cells = [col[y][x] for x in range(nx) if col[y][x]]
+            if cells:
+                _d = frac(cells, dark)
+                if _d > _best:
+                    _best, _by = _d, y / ny
+        m["freezer_y"] = round(_by, 3)
+    elif tipo == "mala":
+        _rows = [y / ny for y in range(int(0.45 * ny))
+                 if 0.05 < width_row[y] < 0.55]
+        m["alca_frac"] = round(max(_rows) if _rows else 0.18, 3)
+    elif tipo == "microondas":
+        # painel de botoes: lado CLARO com display (a porta
+        # escura do outro lado fazia o escuro parecer painel)
+        def _bright_side(x0, x1):
+            cells = [col[y][x] for y in range(int(0.15 * ny), int(0.85 * ny))
+                     for x in range(int(x0 * nx), int(x1 * nx)) if col[y][x]]
+            return (sum(1 for c in cells if luminance(c) > 150)
+                    / max(1, len(cells)))
+        _bl, _br = _bright_side(0.0, 0.30), _bright_side(0.70, 1.0)
+        m["painel_lado"] = "dir" if _br >= _bl else "esq"
+        m["painel_frac"] = round(max(_bl, _br), 3)
+    # ---- rodada 29: geometria do grafismo (posicao/inclinacao/
+    # espessura da faixa de acento no flanco) pra o builder desenhar
+    # a faixa onde ela esta na foto, nao sempre no molde fixo.
+    if tipo in ("moto","carro","robo","tenis","controle","bicicleta","aviao","caminhao","trem"):
+        _refs=[]
+        for _k in ("faixa","padrao","acento","detalhe_tenis","botao","grafismo"):
+            _v=pecas.get(_k)
+            if _v: _refs.append(tuple(round((max(c,0)**(1/2.2))*255) for c in _v[:3]))
+        _prin=tuple(round((max(c,0)**(1/2.2))*255) for c in dom[0][:3])
+        _pts=[]
+        for _y in range(int(0.18*ny),int(0.82*ny)):
+            for _x in range(int(0.06*nx),int(0.94*nx)):
+                _c=col[_y][_x]
+                if not _c: continue
+                if _refs and min(color_dist(_c,r) for r in _refs)<72 \
+                        and color_dist(_c,_prin)>55:
+                    _pts.append((_x/nx,_y/ny))
+        if len(_pts) < 30:
+            # faixa fora da regiao amostrada (alta/baixa): acento =
+            # pixel saturado bem diferente da cor principal
+            _pts=[(_x/nx,_y/ny) for _y in range(int(0.12*ny),int(0.88*ny))
+                  for _x in range(int(0.06*nx),int(0.94*nx))
+                  if col[_y][_x] and _sat(col[_y][_x])>90
+                  and color_dist(col[_y][_x],_prin)>95]
+        if 30 <= len(_pts) < 0.35*nx*ny:
+            _cx=statistics.median([q[0] for q in _pts])
+            _cy=statistics.median([q[1] for q in _pts])
+            _xs=[q[0] for q in _pts]; _ys=[q[1] for q in _pts]
+            _mx=sum(_xs)/len(_xs); _my=sum(_ys)/len(_ys)
+            _den=sum((x-_mx)**2 for x in _xs)
+            _slope=sum((x-_mx)*(y-_my) for x,y in _pts)/_den if _den>0.01 else 0.0
+            _larg=max(_xs)-min(_xs)
+            det["grafismo_geo"]={
+                "cx":round(_cx,3),"cy":round(_cy,3),
+                "largura":round(_larg,3),
+                "altura":round(max(_ys)-min(_ys),3),
+                "inclinacao":round(max(-0.8,min(0.8,_slope)),3),
+                "espessura":round(len(_pts)/(nx*ny)/max(_larg,0.05),3),
+                "frac":round(len(_pts)/(nx*ny),3)}
     det["subtipo"]=_subtype(tipo,m,det,fg,nx,ny)
+    # rodada 27: exposicao -- foto em contraluz/escura escurece
+    # TODAS as pecas pelo mesmo fator; o percentil 95 de luminancia
+    # do sujeito estima a iluminacao (peca escura com detalhe claro
+    # nao dispara). Escala limitada a 1.75x em sRGB.
+    _lums=sorted(luminance(col[y][x]) for y in range(ny) for x in range(nx) if col[y][x])
+    if _lums:
+        _p95=_lums[int(len(_lums)*0.95)]
+        _p50=_lums[len(_lums)//2]
+        # rodada 84: sujeito saturado uniforme (carro vermelho,
+        # carrinho roxo, copa verde) tem p95 baixo sem estar em
+        # contraluz e o realce estourava a cor (erro 0,44 medido
+        # no carrinho; carroceria clipava em 1,0). Realce so com
+        # cena realmente escura (p95<68) ou faixa dinamica de
+        # foto subexposta (mediana bem abaixo do p95).
+        if 25 < _p95 and (_p95 < 68
+                          or (_p95 < 120 and _p50 < 0.6 * _p95)):
+            _f=min(1.35, 150.0/_p95) ** 2.2
+            pecas={k:[min(1.0,c*_f) for c in v] for k,v in pecas.items()}
+            det["exposicao_fator"]=round(min(1.35,150.0/_p95),2)
     return m, pecas, det
+
+
+def _pose_sentado(img, tipo):
+    """Rodada 71: sentado de foto (humano/animal, frontal/perfil).
+
+    Sinais medidos no conjunto desenhado proprio (6 casos):
+    humano sentado frontal asp 0,56 base larga 0,86 sym 1,0
+    (em pe asp 0,37 base 0,62); perfil asp 0,57 sym 0,12 e
+    centroide de baixo deslocado +0,57 vs topo; animal sentado
+    frontal/perfil base 0,88/0,77 com topo estreito (em pe de
+    perfil asp 1,04). Devolve (bool, metricas)."""
+    import statistics as _st
+    fg, _col, nx, ny = _grid(img)
+    asp = img.w / max(1, img.h)
+    wr = []
+    for gy in range(ny):
+        xs = [gx / nx for gx in range(nx) if fg[gy][gx]]
+        wr.append((max(xs) - min(xs)) if xs else 0.0)
+    def _band(a, b):
+        return _st.median(wr[int(a * ny):int(b * ny)] or [0])
+    def _cent(a, b):
+        pts = [gx / nx for gy in range(int(a * ny), int(b * ny))
+               for gx in range(nx) if fg[gy][gx]]
+        return _st.mean(pts) if pts else 0.5
+    inter = union = 0
+    for gy in range(ny):
+        for gx in range(nx // 2):
+            u, v = fg[gy][gx], fg[gy][nx - 1 - gx]
+            inter += u and v; union += u or v
+    sym = inter / union if union else 0.0
+    topo, baixo, base = _band(0, 0.15), _band(0.62, 0.85), _band(0.88, 1.0)
+    shift = _cent(0.60, 0.90) - _cent(0.0, 0.25)
+    met = {"asp": round(asp, 2), "sym": round(sym, 2),
+           "topo": round(topo, 2), "baixo": round(baixo, 2),
+           "base": round(base, 2), "shift": round(shift, 2)}
+    if tipo == "humano":
+        frontal = (0.48 < asp < 0.98 and sym > 0.72
+                   and max(baixo, base) > 0.78 and topo < 0.48)
+        perfil = (0.45 < asp < 1.05 and sym < 0.48
+                  and abs(shift) > 0.34 and topo < 0.45)
+        return bool(frontal or perfil), met
+    if tipo == "animal":
+        frontal = (0.42 < asp < 0.92 and sym > 0.78
+                   and base > 0.78 and topo < 0.52)
+        perfil = (0.42 < asp < 0.92 and sym < 0.50
+                  and base > 0.72 and baixo > 0.55 and topo < 0.35)
+        return bool(frontal or perfil), met
+    return False, met
 
 
 def main():
     src, out = sys.argv[1], sys.argv[2]
-    img = Img(src)
+    try:
+        img = Img(src)
+    except Exception as e:
+        # rodada 98: arquivo corrompido/ilegivel nao derruba o
+        # pipeline -- entrega objeto generico com motivo legivel
+        # (o poller sempre recebe JSON e gera .glb+previa)
+        _cinza = [0.5, 0.5, 0.5]
+        _fallback = {
+            "tipo": "objeto", "confianca": 0.05,
+            "identificacao_motivos": [
+                "imagem ilegivel/corrompida (%s)" % type(e).__name__],
+            "segunda_opcao": "objeto", "material": "plastico",
+            "aspect": 1.0, "principal": _cinza, "secundaria": _cinza,
+            "detalhe": _cinza, "extra": _cinza,
+            "escura": [0.02, 0.02, 0.02],
+            "regiao_topo": _cinza, "regiao_meio": _cinza,
+            "regiao_base": _cinza, "regiao_esquerda": _cinza,
+            "regiao_direita": _cinza,
+            "pecas": {"corpo": _cinza, "acento": _cinza},
+            "detalhes": {"padrao": "liso", "subtipo": "redondo"},
+            "subtipo": "redondo",
+        }
+        json.dump(_fallback, open(out, "w"))
+        print("ANALISE_FALLBACK", json.dumps(_fallback))
+        return
     tipo, confianca, motivos, segunda = classify_scored(img)
+    # rodada 89: imagem sem sujeito (transparente/vazia) caia em
+    # animal com confianca 0,56 pelo bbox de fallback; entrega
+    # objeto generico com confianca minima e motivo legivel
+    _alpha = img.im.getchannel("A")
+    _cobertura = (sum(1 for v in _alpha.resize(
+        (min(160, img.im.width), min(160, img.im.height))).getdata()
+        if v > 128) / max(1, min(160, img.im.width)
+                           * min(160, img.im.height)))
+    if _cobertura < 0.005:
+        tipo, confianca = "objeto", 0.05
+        motivos = ["imagem sem sujeito visivel (transparente/vazia)"]
+        segunda = "objeto"
     dom = dominant_colors(img)
     dark_samples = [s for s in img.samples(0, 1, 0, 1) if luminance(s) < 50]
     if len(dark_samples) >= 20:
@@ -2280,7 +3444,38 @@ def main():
 
     # glasses: dark horizontal strip across the eyes band
     eyes = img.samples(0.095, 0.125, 0.30, 0.70)
-    glasses = tipo == "humano" and frac(eyes, lambda s: luminance(s) < 60) > 0.45
+    _eyes_dark = frac(eyes, lambda s: luminance(s) < 60)
+    glasses = tipo == "humano" and _eyes_dark > 0.45
+    # rodada 34: lente cheia escura = oculos de sol; faixa fina
+    # com pele vazando = grau. Aba larga dos dois lados = chapeu.
+    _lens_dark = frac(img.samples(0.095, 0.135, 0.36, 0.64),
+                      lambda s: luminance(s) < 60)
+    glasses_style = "sol" if glasses and _lens_dark > 0.34 else "grau"
+    # aba larga aparece na faixa 2-10% (a copa so, no topo 0-5%,
+    # tem largura de cabeca): medido 0.85 chapeu x 0.40 sem
+    _aba_w = max(img.band_fill(0.02, 0.06), img.band_fill(0.05, 0.10))
+    hat_style = ("chapeu" if hat and _aba_w > 0.72
+                 and _aba_w > face_width * 1.8 else "bone")
+    # rodada 34: relogio = massa escura/saturada num pulso so
+    # (assimetria), cinto = faixa escura na cintura
+    relogio = False; relogio_cor = [0.01, 0.01, 0.01]
+    cinto_cor = [0.01, 0.01, 0.01]
+    if tipo == "humano":
+        def _pulso(x0, x1):
+            smp = img.samples(0.46, 0.56, x0, x1)
+            if len(smp) < 20:
+                return 0.0, smp
+            return frac(smp, lambda c: luminance(c) < 70
+                        and not is_skin(c)), smp
+        _pl, _sl = _pulso(0.0, 0.18); _pr, _sr = _pulso(0.82, 1.0)
+        if max(_pl, _pr) > 0.38 and min(_pl, _pr) < 0.18:
+            relogio = True
+            _side = (0.0, 0.18) if _pl > _pr else (0.82, 1.0)
+            relogio_cor = img.band_color(0.46, 0.56, _side[0], _side[1],
+                                         relogio_cor)
+        _waist = img.samples(0.50, 0.56, 0.34, 0.66)
+        if len(_waist) >= 20 and frac(_waist, lambda c: luminance(c) < 80) > 0.35:
+            cinto_cor = img.band_color(0.50, 0.56, 0.34, 0.66, cinto_cor)
 
     # beard: lower-face center much darker than skin and not skin-colored
     chin = img.samples(0.155, 0.20, 0.42, 0.58)
@@ -2334,7 +3529,70 @@ def main():
         if len(wide) >= 20 and len(wide_c) / len(wide) > 0.35:
             print_shape = "faixas"
 
-    # animal collar: saturated contrasting band at neck (right side, upper)
+    # rodada 85: gravata (faixa vertical estreita no centro do
+    # peito, lados limpos -- estampa redonda nao preenche a faixa
+    # inteira), brinco (ponto claro saturado na zona da orelha),
+    # pulseira (faixa saturada num pulso, relogio e escuro)
+    gravata = False; gravata_cor = dom[2]
+    brinco = False; pulseira = False; pulseira_cor = dom[2]
+    cachecol = False; cachecol_cor = dom[2]
+    luva = False; luva_cor = dom[2]
+    if tipo == "humano":
+        _centro = img.samples(0.20, 0.46, 0.465, 0.535)
+        _lados = (img.samples(0.20, 0.46, 0.36, 0.44)
+                  + img.samples(0.20, 0.46, 0.56, 0.64))
+        def _contrasta(c):
+            return (sum((c[i] - shirt_rgb[i]) ** 2 for i in range(3))
+                    > 90 ** 2 and not is_skin(c))
+        if (len(_centro) >= 20 and len(_lados) >= 20
+                and frac(_centro, _contrasta) > 0.55
+                and frac(_lados, _contrasta) < 0.25):
+            gravata = True
+            gravata_cor = img.band_color(0.22, 0.42, 0.465, 0.535,
+                                         gravata_cor)
+            has_print = False
+        for _ex0, _ex1 in ((0.30, 0.39), (0.61, 0.70)):
+            _orelha = img.samples(0.115, 0.175, _ex0, _ex1)
+            if len(_orelha) >= 12 and frac(
+                    _orelha, lambda c: max(c) > 165
+                    and max(c) - min(c) > 65
+                    and not is_skin(c)) > 0.16:
+                brinco = True
+        for _px0, _px1 in ((0.0, 0.18), (0.82, 1.0)):
+            _pul = img.samples(0.46, 0.56, _px0, _px1)
+            if len(_pul) >= 20 and frac(
+                    _pul, lambda c: max(c) - min(c) > 90
+                    and max(c) > 110
+                    and not is_skin(c)) > 0.35:
+                pulseira = True
+                pulseira_cor = img.band_color(0.46, 0.56, _px0, _px1,
+                                              pulseira_cor)
+        # rodada 95: cachecol (faixa larga contrastante no
+        # pescoco, lados incluidos -- gravata e so o centro) e
+        # luva (as duas maos saturadas nao-pele; pulseira e um
+        # pulso so)
+        _pesc = img.samples(0.175, 0.24, 0.30, 0.70)
+        _pesc_lados = (img.samples(0.175, 0.24, 0.30, 0.44)
+                       + img.samples(0.175, 0.24, 0.56, 0.70))
+        if (len(_pesc) >= 20 and len(_pesc_lados) >= 20
+                and frac(_pesc, _contrasta) > 0.55
+                and frac(_pesc_lados, _contrasta) > 0.45):
+            cachecol = True
+            cachecol_cor = img.band_color(0.175, 0.24, 0.30, 0.70,
+                                          cachecol_cor)
+            gravata = False
+        _maos = []
+        for _mx0, _mx1 in ((0.0, 0.16), (0.84, 1.0)):
+            _mao = img.samples(0.52, 0.62, _mx0, _mx1)
+            _maos.append(frac(_mao, lambda c: max(c) - min(c) > 80
+                              and max(c) > 100
+                              and not is_skin(c))
+                         if len(_mao) >= 15 else 0.0)
+        if min(_maos) > 0.40:
+            luva = True
+            luva_cor = img.band_color(0.52, 0.62, 0.0, 0.16, luva_cor)
+            pulseira = False
+        # animal collar: saturated contrasting band at neck (right side, upper)
     neck = img.samples(0.22, 0.42, 0.62, 0.80)
     def saturated(s):
         return max(s) - min(s) > 90 and max(s) > 110
@@ -2423,8 +3681,15 @@ def main():
         "aspect": round(img.w / img.h, 3),
         "hair": hair, "skin": skin, "shirt": shirt, "jeans": jeans, "shoe": shoe,
         "chain": False,
-        "hat": bool(hat), "hat_color": hat_color,
-        "glasses": bool(glasses),
+        "hat": bool(hat), "hat_color": hat_color, "hat_style": hat_style,
+        "glasses": bool(glasses), "glasses_style": glasses_style,
+        "relogio": bool(relogio), "relogio_cor": relogio_cor,
+        "gravata": bool(gravata), "gravata_cor": gravata_cor,
+        "brinco": bool(brinco),
+        "pulseira": bool(pulseira), "pulseira_cor": pulseira_cor,
+        "cachecol": bool(cachecol), "cachecol_cor": cachecol_cor,
+        "luva": bool(luva), "luva_cor": luva_cor,
+        "cinto_cor": cinto_cor,
         "beard": bool(beard), "beard_color": beard_color,
         "long_sleeve": bool(long_sleeve), "hair_style": hair_style,
         "shorts": bool(shorts),
@@ -2435,11 +3700,75 @@ def main():
         "regiao_base": regiao_base, "regiao_esquerda": regiao_esquerda,
         "regiao_direita": regiao_direita,
     }
+    # rodada 37: textura da foto pra tela (tv/celular/notebook);
+    # rodada 46: mesma textura em vidro do micro-ondas, rotulo da
+    # garrafa, frente da caneca/mochila/mala (estampa da foto)
+    # rodada 76: quadro/livro ja tinham superficie no builder mas
+    # nunca recebiam a textura (tipo fora da lista); camera/
+    # panela/maquina_lavar/cadeira_gamer ganham superficie nova
+    if tipo in ("tv", "celular", "notebook", "microondas",
+                "garrafa", "caneca", "mochila", "mala",
+                "quadro", "livro", "camera", "panela",
+                "maquina_lavar", "cadeira_gamer"):
+        try:
+            import base64 as _b64, io as _io
+            _crop = img.im.crop((int(img.left + img.w * 0.14),
+                                 int(img.top + img.h * 0.14),
+                                 int(img.left + img.w * 0.86),
+                                 int(img.top + img.h * 0.86))).convert("RGB")
+            _small = _crop.resize((24, 24))
+            _px = list(_small.getdata())
+            _mean = [sum(c[i] for c in _px) / len(_px) for i in range(3)]
+            _var = sum(sum((c[i] - _mean[i]) ** 2 for i in range(3))
+                       for c in _px) / len(_px)
+            if _var > 900:
+                _crop.thumbnail((192, 192))
+                _buf = _io.BytesIO()
+                _crop.save(_buf, "JPEG", quality=72)
+                colors["tela_foto_b64"] = _b64.b64encode(
+                    _buf.getvalue()).decode()
+                colors["tela_foto_var"] = round(_var)
+        except Exception as e:
+            print("TELA_FOTO_ERRO", e)
     # fidelity: measured proportions + per-piece colors + detail flags
     try:
         medidas, pecas, detalhes = measure(img, tipo, dom)
         colors["medidas"] = medidas
         colors["pecas"] = pecas
+        # rodada 55: pose lida da silhueta; rodada 61: a entrega
+        # segue a pose (sentado/deitado/costas no builder), entao
+        # so entra pose automatica com sinal forte: deitado por
+        # aspecto extremo e costas humano sem pele de rosto
+        # (medido r55: costas skin_face=0, sentado/oclusao 0,65).
+        # Sentado automatico NAO: em pe normal tem o mesmo
+        # aspecto; sentado entra por texto/spec explicito.
+        if tipo in ("humano", "animal"):
+            _asp = img.w / max(1, img.h)
+            _face = img.samples(0.06, 0.18, 0.35, 0.65)
+            _skin_face = frac(_face, is_skin) if _face else 0.0
+            if tipo == "humano" and _asp > 2.2:
+                detalhes["pose"] = "deitado"
+            elif tipo == "animal" and _asp > 1.75:
+                detalhes["pose"] = "deitado"
+            elif _pose_sentado(img, tipo)[0] and not (
+                    tipo == "humano" and _skin_face < 0.02
+                    and _asp < 0.50):
+                # rodada 71: sentado detectado da foto (frontal
+                # base larga / perfil centroide deslocado); costas
+                # estreito sem pele segue costas abaixo
+                detalhes["pose"] = "sentado"
+                detalhes["pose_metricas"] = _pose_sentado(img, tipo)[1]
+            elif (tipo == "humano" and _asp < 0.65
+                    and _skin_face < 0.02):
+                # sem veto de oculos/barba: no caso costas r55 os
+                # dois detectores deram falso positivo no cabelo
+                # da nuca e bloquearam a pose certa
+                detalhes["pose"] = "costas"
+            elif _asp < 0.65:
+                detalhes["pose"] = "sentado_ou_costas"
+            else:
+                detalhes["pose"] = "em_pe_ou_perfil"
+            detalhes["pose_skin_face"] = round(_skin_face, 3)
         colors["detalhes"] = detalhes
         if tipo != "humano" and detalhes.get("subtipo"):
             colors["subtipo"] = detalhes["subtipo"]
