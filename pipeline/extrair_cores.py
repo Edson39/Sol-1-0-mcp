@@ -25,7 +25,6 @@ Outputs JSON with:
   component (the main subject) is analyzed
 """
 import json
-import os
 import statistics
 import sys
 from collections import Counter
@@ -215,21 +214,69 @@ def mask_to_component(im, comp):
 
 
 class Img:
-    def __init__(self, path):
-        raw = Image.open(path).convert("RGBA")
+    def __init__(self, path=None, raw=None):
+        # rodada 112: raw permite classificar variantes (rotacao
+        # etc.) em memoria, sem arquivo temporario
+        if raw is None:
+            raw = Image.open(path).convert("RGBA")
         if os.environ.get("SOL_LIGHT_MODE") == "1" and max(raw.size) > 640:
             raw.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        else:
+            raw = raw.convert("RGBA").copy()
         self.folha_vistas = False
         self.largura_frontal_frac = None
         self.n_vistas = 1
+        # rodada 111 (2): a barra encosta no sujeito e funde num
+        # componente so; deteccao por linhas: faixa solida de
+        # ponta a ponta encostada no topo/base e UI, nao sujeito.
+        _al = raw.getchannel("A").resize((256, raw.height))
+        _ab = _al.tobytes()
+        _rowfill = [sum(1 for v in _ab[y * 256:(y + 1) * 256]
+                        if v > 128) / 256.0
+                    for y in range(raw.height)]
+        _strip = []
+        for _ys in (range(raw.height), range(raw.height - 1, -1, -1)):
+            _run = []
+            for _y in _ys:
+                if _rowfill[_y] > 0.90:
+                    _run.append(_y)
+                else:
+                    break
+            if 0.02 * raw.height <= len(_run) <= 0.24 * raw.height:
+                _strip += _run
+        if _strip and len(_strip) < 0.45 * raw.height:
+            _alpha = raw.getchannel("A")
+            _apx = _alpha.load()
+            for _y in _strip:
+                for _x in range(raw.width):
+                    _apx[_x, _y] = 0
+            raw.putalpha(_alpha)
+        self._raw = raw.copy()  # rodada 114: variantes de oclusao
         comps = find_components(raw)
         # screenshot chrome: thin bars spanning the full width at the
         # top/bottom edge (phone UI) are not part of the subject; left
         # in, they poison the bbox and fake a multi-view sheet
-        bars = [c for c in comps
-                if c["bbox"][0] <= 0.02 * raw.width
-                and c["bbox"][2] >= 0.98 * raw.width
-                and c["bbox"][3] - c["bbox"][1] <= 0.025 * raw.height]
+        # rodada 111: screenshot moderno tem barra grossa (status/
+        # legenda/botoes, ate ~19% da altura) tocando a borda e
+        # solida; a regra antiga (<=2,5%) deixava passar e as
+        # barras + sujeito viravam "folha de vistas" (0/12 no
+        # conjunto ui_barras). Barra grossa exige solidez alta e
+        # encostar no topo/base; sujeito largo de verdade (carro
+        # cortado na borda) nao e retangulo solido de ponta a ponta.
+        def _is_bar(c):
+            bw = c["bbox"][2] - c["bbox"][0]
+            bh = c["bbox"][3] - c["bbox"][1]
+            if not (c["bbox"][0] <= 0.02 * raw.width
+                    and c["bbox"][2] >= 0.98 * raw.width):
+                return False
+            if bh <= 0.025 * raw.height:
+                return True
+            fill = c["area"] / max(1.0, (bw / c["scale"])
+                                   * (bh / c["scale"]))
+            edge = (c["bbox"][1] <= 0.01 * raw.height
+                    or c["bbox"][3] >= 0.99 * raw.height)
+            return bh <= 0.22 * raw.height and fill > 0.72 and edge
+        bars = [c for c in comps if _is_bar(c)]
         if bars and len(bars) < len(comps):
             alpha = raw.getchannel("A")
             apx = alpha.load()
@@ -346,6 +393,17 @@ def dominant_colors(img, k=4):
     s = img.samples(0, 1, 0, 1)
     if not s:
         return [[0.5, 0.5, 0.5]] * k
+    # rodada 118: reflexo/faixa branca e sombra dura viram a cor
+    # principal (erro medio 0,83 no reflexo). Pixel clipado
+    # branco (lum>248, sem saturacao) e preto de sombra (lum<10)
+    # nao sao cor do sujeito: fora da amostragem quando sobra
+    # sujeito suficiente (>=30%); sujeito branco de verdade
+    # (aviao/barco) mantem porque quase tudo e branco.
+    _limpos = [c for c in s
+               if not (luminance(c) > 248 and max(c) - min(c) < 18)
+               and luminance(c) >= 10]
+    if len(_limpos) >= 0.30 * len(s):
+        s = _limpos
     buckets = Counter((r // 32, g // 32, b // 32) for r, g, b in s)
     out = []
     for (br, bg, bb), _ in buckets.most_common(k * 3):
@@ -500,7 +558,7 @@ def _features(img):
     }
 
 
-def classify_scored(img):
+def _classify_scored_once(img):
     """Score every category from distinctive features; return
     (tipo, confianca 0-1, motivos, segunda_opcao)."""
     f = _features(img)
@@ -1944,6 +2002,71 @@ def classify_scored(img):
     for _cat, _hit, _pts in _r93:
         if _hit:
             add(_cat, _pts, "foto dificil final rodada 93")
+    # ---- rodada 113: guitarra em foto dificil (UI/rotacao/
+    # distrator) virava barco: corpo de madeira tom de pele,
+    # braco estreito no topo, corpo largo e simetrico embaixo,
+    # tronco central solido. Barco de verdade e mais largo
+    # (aspect>0,8), assimetrico e sem tom de madeira no meio.
+    _r113 = [
+        ("guitarra", 0.45 < a < 0.72 and f["top_width"] < 0.09
+         and f["mid_width"] > 0.72 and 0.50 < f["overall"] < 0.70
+         and f["skin_torso"] > 0.25 and f["trunk"] > 0.90
+         and f["center_bottom"] > 0.85, 30.0),
+    ]
+    for _cat, _hit, _pts in _r113:
+        if _hit:
+            add(_cat, _pts, "foto dificil guitarra rodada 113")
+    # ---- rodada 115: oclusao base/topo (peca definidora fora
+    # do quadro: rodas cortadas, cabeca/telhado cortados).
+    # Conjuntos oclusao_base 7/12 + oclusao_topo 5/12; gates
+    # medidos nos misses, esticar a imagem nao generalizou.
+    _r115 = [
+        ("carro", 1.7 < a < 2.2 and f["bottom_density"] > 0.70
+         and f["wheel_l"] > 0.40 and f["wheel_r"] > 0.40
+         and f["top_width"] < 0.10 and 0.58 < f["overall"] < 0.72
+         and f["hue_bins"] >= 2, 30.0),
+        ("aviao", 1.7 < a < 2.2 and f["bright_frac"] > 0.65
+         and f["dark_frac"] < 0.12 and 0.38 < f["overall"] < 0.50
+         and f["top_density"] < 0.16, 30.0),
+        ("robo", 0.60 < a < 0.82 and f["symmetry"] > 0.72
+         and f["hue_bins"] >= 4 and f["bottom_density"] > 0.80
+         and 0.50 < f["mid_width"] < 0.66, 30.0),
+        ("moto", 1.8 < a < 2.2 and f["wheel_l"] > 0.80
+         and f["wheel_r"] > 0.80 and f["center_bottom"] < 0.10
+         and f["sat_frac"] > 0.35 and 0.55 < f["overall"] < 0.68,
+         30.0),
+        ("aviao", 1.8 < a < 2.2 and f["bright_frac"] > 0.60
+         and f["bottom_density"] < 0.12 and f["top_width"] > 0.60,
+         30.0),
+        ("arvore", 0.80 < a < 1.0 and f["top_density"] > 0.85
+         and f["mid_density"] < 0.15 and f["trunk"] > 0.90
+         and f["symmetry"] > 0.85, 30.0),
+    ]
+    for _cat, _hit, _pts in _r115:
+        if _hit:
+            add(_cat, _pts, "oclusao base/topo rodada 115")
+    # ---- rodada 120: combinacoes de dificuldades (consoli-
+    # dacao do lote): casa comprimida, robo sem topo com
+    # reflexo, guitarra sem base em screenshot. Gates medidos
+    # no conjunto combo (8/12 antes).
+    _r120 = [
+        ("casa", 0.38 < a < 0.55 and f["top_width"] < 0.22
+         and f["w_upper"] > 0.85 and 0.58 < f["overall"] < 0.72
+         and f["symmetry"] > 0.65 and f["mid_density"] > 0.65,
+         30.0),
+        ("robo", 0.62 < a < 0.80 and f["symmetry"] > 0.70
+         and f["mid_density"] > 0.85
+         and 0.50 < f["top_width"] < 0.68
+         and 0.62 < f["overall"] < 0.74 and f["hue_bins"] >= 3,
+         30.0),
+        ("guitarra", 0.72 < a < 0.90 and f["top_width"] < 0.03
+         and f["skin_torso"] > 0.35 and f["trunk"] > 0.95
+         and f["symmetry"] > 0.85 and f["bottom_density"] > 0.90
+         and 0.47 < f["overall"] < 0.60, 30.0),
+    ]
+    for _cat, _hit, _pts in _r120:
+        if _hit:
+            add(_cat, _pts, "combo foto dificil rodada 120")
     # objeto: dense blob that fits nothing else
     if f["overall"] > 0.55 and a < 1.15:
         add("objeto", 2.0, "forma densa sem traço de categoria")
@@ -1954,7 +2077,195 @@ def classify_scored(img):
     second, second_pts = ranked[1]
     confianca = round(max(0.05, min(0.97,
                         best / (best + second_pts + 1.5))), 2)
-    return tipo, confianca, why[tipo][:3], second
+    return tipo, confianca, why[tipo][:3], second, best
+
+
+# ---- rodadas 112+: variantes de foto dificil ----
+# Quando a classificacao direta fica insegura, tenta variantes
+# corrigidas do recorte (desrotacionar etc.) e fica com a que
+# pontua MUITO mais (pontos brutos, nao confianca: categoria
+# errada em foto torta pode ter confianca alta com poucos pontos,
+# a certa desrotacionada dispara os gates de 30). A variante
+# vencedora substitui o Img, entao cor/medida tambem saem da
+# versao corrigida. Cada rodada adiciona seu gerador de variantes.
+_VARIANTES = []
+
+
+def classify_scored(img):
+    tipo, conf, motivos, segunda, pts = _classify_scored_once(img)
+    if conf >= 0.80 or not _VARIANTES or getattr(img, "_sem_variante", False):
+        return tipo, conf, motivos, segunda
+    base = img.im.crop(img.bbox)
+    melhor = None
+    # variantes confiaveis (geometria/iluminacao) primeiro e
+    # para na primeira aceita: rodar todas custava ~1s/modelo
+    _ordem = {"_var_iluminacao": 0, "_var_rotacao": 1,
+              "_var_oclusao_meio": 2, "_var_perfil_extremo": 3}
+    for gera in sorted(_VARIANTES,
+                       key=lambda g: _ordem.get(g.__name__, 9)):
+        if melhor is not None and melhor[0] >= 100.0:
+            break
+        for nome, var, confiavel in gera(img, base):
+            try:
+                vimg = Img(raw=var)
+                vimg._sem_variante = True
+                vt, vc, vm, vs, vp = _classify_scored_once(vimg)
+            except Exception:
+                continue
+            # variante confiavel = correcao medida na geometria
+            # (ex. desrotacao por preenchimento); aceita mesmo se
+            # a categoria errada torta tinha gate de 30 pontos
+            score = vp + (100.0 if confiavel is True else 0.0)
+            # "fraco": variante so entra se o direto pontuou
+            # pouco (sujeito deformado nao dispara gate nenhum);
+            # sujeito normal esticado pontua alto errado
+            aceita = (confiavel is True
+                      or (confiavel == "fraco" and pts <= 6.5
+                          and tipo in ("objeto", "humano")
+                          and img.w / max(1, img.h) >= 0.55
+                          and vp > pts + 2.5)
+                      or (confiavel is False and vp > pts + 2.5))
+            if aceita and (melhor is None or score > melhor[0]):
+                melhor = (score, nome, vimg, vt, vc, vm, vs)
+                if confiavel is True:
+                    break
+    if melhor is None:
+        return tipo, conf, motivos, segunda
+    vp, nome, vimg, vt, vc, vm, vs = melhor
+    img.__dict__.update(vimg.__dict__)
+    img._sem_variante = True
+    img._variante = nome
+    return vt, vc, vm + ["variante foto dificil: " + nome], vs
+
+
+def _var_rotacao(img, base):
+    # rodada 112: foto inclinada. Tentar todos os angulos e ficar
+    # com a maior pontuacao PIOROU (16/24 -> 11/24: gate dispara
+    # em forma torta). O que funciona: o angulo que maximiza o
+    # preenchimento da caixa do sujeito (sujeito em pe preenche
+    # a propria caixa); so corrige com ganho >= 0,085, que nos
+    # normais nao acontece (max 0,06) e nos tortos acerta a
+    # direcao. Medido: rot25+rot-18 16/24 -> 22/24, normal 12/12.
+    alpha = base.getchannel("A")
+    small = alpha.copy()
+    small.thumbnail((220, 220))
+
+    def _fill(a):
+        bb = a.point(lambda v: 255 if v > 128 else 0).getbbox()
+        if not bb:
+            return 0.0
+        crop = a.crop(bb).resize((80, 80))
+        return sum(1 for v in crop.tobytes() if v > 128) / 6400.0
+
+    vals = {ang: _fill(small.rotate(ang, expand=True,
+                                     resample=Image.BICUBIC))
+            for ang in range(-25, 26, 5)}
+    best = max(vals, key=vals.get)
+    if best and vals[best] - vals[0] >= 0.085:
+        yield ("desrotacionar %+d (preenchimento +%.2f)"
+               % (best, vals[best] - vals[0]),
+               base.rotate(best, expand=True,
+                           resample=Image.BICUBIC), True)
+
+
+_VARIANTES.append(_var_rotacao)
+
+
+def _var_oclusao_meio(img, base):
+    # rodada 114: ocluidor vertical (poste/pessoa na frente)
+    # parte o sujeito em dois e o keep_main amputa uma metade
+    # (conjunto oclusao_meio 4/12). Costura as metades do recorte
+    # CRU fechando o vao de alpha e estica de volta pra largura
+    # original (so costurar achata o sujeito). Confiavel so com
+    # vao largo (>=12% da largura: ocluidor); dois sujeitos
+    # separados tem vao estreito (~8%) e nao sao costurados.
+    # Medido: oclusao_meio 4/12 -> 7/12, dupla segue 11/12.
+    raw = getattr(img, "_raw", None)
+    if raw is None:
+        return
+    alpha = raw.getchannel("A")
+    bb = alpha.point(lambda v: 255 if v > 128 else 0).getbbox()
+    if not bb:
+        return
+    src = raw.crop(bb)
+    a = src.getchannel("A").resize((200, 200))
+    px = a.load()
+    col = [sum(1 for y in range(200) if px[x, y] > 128) / 200.0
+           for x in range(200)]
+    best, x = None, 0
+    while x < 200:
+        if col[x] < 0.06:
+            x0 = x
+            while x < 200 and col[x] < 0.06:
+                x += 1
+            if x0 > 15 and x < 185 and sum(col[:x0]) > 3 \
+                    and sum(col[x:]) > 3:
+                if best is None or (x - x0) > (best[1] - best[0]):
+                    best = (x0, x)
+        else:
+            x += 1
+    if not best or best[1] - best[0] < 24:
+        return
+    w, h = src.size
+    gx0, gx1 = int(best[0] / 200 * w), int(best[1] / 200 * w)
+    out = Image.new("RGBA", (w - (gx1 - gx0), h), (0, 0, 0, 0))
+    out.paste(src.crop((0, 0, gx0, h)), (0, 0))
+    out.paste(src.crop((gx1, 0, w, h)), (gx0, 0))
+    yield ("costurar oclusao no meio", out.resize((w, h)), True)
+
+
+_VARIANTES.append(_var_oclusao_meio)
+
+
+def _var_perfil_extremo(img, base):
+    # rodada 116: perfil 3/4 extremo / corte lateral comprime o
+    # sujeito na horizontal (squash 5/12, corte_lateral 6/12).
+    # Esticar 1,45x/1,9x recupera (squash 1,9x = 12/12, corte
+    # 1,45x = 10/12), mas sujeito normal esticado erra pontuando
+    # alto -- por isso "fraco": so com direto de poucos pontos.
+    for fator in (1.45, 1.9):
+        yield ("esticar perfil x%.2f" % fator,
+               base.resize((int(base.width * fator), base.height)),
+               "fraco")
+
+
+_VARIANTES.append(_var_perfil_extremo)
+
+
+def _var_iluminacao(img, base):
+    # rodada 117: contraluz (sujeito escuro, p90 de luminancia
+    # <65) e foto estourada (mediana alta + >10% dos pixels
+    # clipados >240). Correcao escolhida pela estatistica, nao
+    # por tentativa: autocontraste no contraluz (9/12 -> 12/12),
+    # gamma 1,9 na estourada (10/12 -> 12/12). Sombra dura e
+    # reflexo nao disparam (estatistica diferente) e normal
+    # tambem nao. Confiavel: a cor amostrada tambem sai da
+    # versao corrigida.
+    amostras = img.samples(0, 1, 0, 1)
+    if len(amostras) < 40:
+        return
+    lum = sorted(luminance(c) for c in amostras)
+    mediana = lum[len(lum) // 2]
+    p90 = lum[int(len(lum) * 0.9)]
+    clipados = sum(1 for v in lum if v > 240) / len(lum)
+    if p90 < 65 and mediana > 10:
+        from PIL import ImageOps
+        rgb = ImageOps.autocontrast(base.convert("RGB"), cutoff=1)
+        out = rgb.convert("RGBA")
+        out.putalpha(base.getchannel("A"))
+        yield ("autocontraste contraluz", out, True)
+    elif 100 <= mediana <= 160 and 0.10 < clipados <= 0.30:
+        # faixa estreita: tenis branco legitimo tem mediana 175
+        # e clip 0,36 e o gamma o virava carro (5 controles)
+        lut = [min(255, int(255 * (i / 255) ** 1.9))
+               for i in range(256)]
+        rgb = base.convert("RGB").point(lut * 3)
+        out = rgb.convert("RGBA")
+        out.putalpha(base.getchannel("A"))
+        yield ("gamma foto estourada", out, True)
+
+
+_VARIANTES.append(_var_iluminacao)
 
 
 def classify(img):

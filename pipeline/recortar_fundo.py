@@ -585,7 +585,17 @@ def main():
     _g = np.asarray(img.convert("L").resize((160, 160)), dtype=float)
     _mean = float(_g.mean())
     _clip = float((np.asarray(img) > 250).mean())
-    if _mean < 45 or _clip > 0.25:  # fundo branco nao e estouro
+    # rodada 118: escuro-sobre-escuro (sujeito e fundo escuros,
+    # media 48-52) ficava logo acima do limiar 45 e a mascara
+    # amputava pernas/tronco; foto normal mais escura medida
+    # tem media 81, entao o limiar sobe pra 60 sem tocar normal
+    _img_cor = None
+    if _mean < 60 or _clip > 0.25:  # fundo branco nao e estouro
+        if _mean < 60:
+            # gama so pra segmentar; a cor que sai e a original
+            # (gama na cor virava casa/guitarra escuras; quem
+            # recupera cor de contraluz e o extrair_cores r117)
+            _img_cor = img.copy()
         _alvo = 90 if _mean < 45 else 110
         _gamma = float(np.clip(np.log(_alvo / 255)
                                / np.log(max(_mean, 1) / 255), 0.45, 2.6))
@@ -902,7 +912,7 @@ def main():
     arr = np.asarray(mask).astype(np.float32)
     arr = np.clip((arr - 40) * 1.55, 0, 255)
     mask = Image.fromarray(arr.astype("uint8"), "L")
-    out = img.convert("RGBA")
+    out = (_img_cor if _img_cor is not None else img).convert("RGBA")
     out.putalpha(mask)
     # intermediate file (analysis + shirt decal): fast PNG encode,
     # ~0.3s saved per request at 720-1024px (rodada 12)

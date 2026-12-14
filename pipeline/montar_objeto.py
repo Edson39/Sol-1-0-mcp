@@ -52,10 +52,26 @@ def mat(name, rgb, rough=0.6, metallic=0.0, kind="plastic", repeat=2.0):
 
 
 _material = COLORS.get("material", "plastico")
+# rodada 103: material/acabamento da IA de visao
 _rough, _metal = {"madeira": (0.8, 0.0), "metal": (0.3, 0.85),
-                  "plastico": (0.45, 0.0)}.get(_material, (0.5, 0.0))
+                  "plastico": (0.45, 0.0), "tecido": (0.92, 0.0),
+                  "couro": (0.62, 0.0), "borracha": (0.92, 0.0),
+                  "vidro": (0.10, 0.0),
+                  "ceramica": (0.22, 0.0)}.get(_material, (0.5, 0.0))
 _kind_mat = {"madeira": "wood", "metal": "metal",
-             "plastico": "plastic"}.get(_material, "plastic")
+             "plastico": "plastic", "tecido": "fabric",
+             "couro": "leather", "borracha": "rubber",
+             "vidro": "glass",
+             "ceramica": "plastic"}.get(_material, "plastic")
+_acab = COLORS.get("acabamento")
+if _acab == "fosco":
+    _rough, _metal = max(_rough, 0.78), 0.0
+elif _acab == "brilhante":
+    _rough = min(_rough, 0.16)
+elif _acab == "metalico":
+    _rough, _metal = min(_rough, 0.28), max(_metal, 0.85)
+elif _acab == "transparente":
+    _rough = min(_rough, 0.10)
 
 # texture kind per role, by model type
 if tipo in ("carro", "moto", "bicicleta", "aviao", "caminhao", "trem", "helicoptero", "foguete", "drone", "navio", "controle", "celular"):
@@ -189,8 +205,8 @@ else:  # objeto generico: follow the detected material
               "topo": _kind_mat, "meio": _kind_mat, "base": _kind_mat}
 
 PRINCIPAL = mat("Principal", col("principal", (0.5, 0.1, 0.1)),
-                0.28 if tipo == "carro" else _rough,
-                0.05 if tipo == "carro" else _metal,
+                (0.28 if tipo == "carro" and not _acab else _rough),
+                (0.05 if tipo == "carro" and not _acab else _metal),
                 _kinds["principal"], 2.0)
 SECUNDARIA = mat("Secundaria", col("secundaria", (0.1, 0.1, 0.12)), 0.5,
                  0.0, _kinds["secundaria"], 2.0)
@@ -226,6 +242,8 @@ PEC = COLORS.get("pecas", {}) or {}
 DET = COLORS.get("detalhes", {}) or {}
 SUB = COLORS.get("subtipo") or DET.get("subtipo") or "padrao"
 PADRAO = DET.get("padrao", "liso")
+# rodada 102: contagens da IA de visao (detalhes.contagens)
+CONT = DET.get("contagens") or {}
 
 
 def _is_blue(rgb):
@@ -259,9 +277,30 @@ def clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
+# rodada 103: acabamento da IA vale na peca-corpo (a que a foto
+# mostra fosca/brilhante/metalica), nao em vidro/pneu/detalhe
+_PECAS_CORPO = {"corpo", "carroceria", "tanque", "carenagem",
+                "fuselagem", "casco", "parede", "quadro", "tampa",
+                "topo_peca", "acento", "faixa", "cauda", "asa"}
+
+
+def _acab_ajusta(rough, metallic):
+    if _acab == "fosco":
+        return max(rough, 0.78), 0.0
+    if _acab == "brilhante":
+        return min(rough, 0.16), metallic
+    if _acab == "metalico":
+        return min(rough, 0.28), max(metallic, 0.85)
+    if _acab == "transparente":
+        return min(rough, 0.10), metallic
+    return rough, metallic
+
+
 def pmat(name, key, kind, fallback_mat, rough=0.45, metallic=0.0):
     """Material from the piece's own sampled color, else fallback."""
     if key in PEC:
+        if key in _PECAS_CORPO:
+            rough, metallic = _acab_ajusta(rough, metallic)
         return mat(name, tuple(PEC[key]), rough, metallic, kind, 2.0)
     return fallback_mat
 
@@ -1208,6 +1247,30 @@ def build_carro():
                        (cab_x0 + 0.24, roof_z + 0.005),
                        (cab_x0 + 0.13, roof_z + 0.075)],
                       0.018, body, bevel=0.006, taper=0.8)
+    # rodada 122: hardware fino comum a todos os subtipos
+    # sensores de estacionamento (discos embutidos nos para-choques)
+    for _sx, _sz in ((L / 2 + 0.004, 0.30), (-L / 2 - 0.004, 0.32)):
+        for _sy in (-0.33, -0.12, 0.12, 0.33):
+            cyl("SensorEstacionamento", (_sx, _sy, _sz), 0.020, 0.012,
+                ESCURA, (0, math.radians(90), 0), vertices=8)
+    # camera de re + luz de placa traseira
+    raw_box("CameraReCarro", (-L / 2 - 0.012, 0, body_top - 0.10),
+        (0.016, 0.045, 0.030), ESCURA)
+    sphere("LenteCameraRe", (-L / 2 - 0.028, 0, body_top - 0.10),
+           (0.012, 0.016, 0.016), VIDRO, segments=12, rings=8)
+    for _sy in (0.09, -0.09):
+        raw_box("LuzPlacaCarro", (-L / 2 - 0.008, _sy, 0.44),
+            (0.010, 0.035, 0.016), BRANCO)
+    # esguichos do para-brisa no capo
+    for _sy in (0.18, -0.18):
+        raw_box("EsguichoCarro", (cab_x1 + 0.10, _sy, hood_z + 0.018),
+            (0.035, 0.022, 0.014), ESCURA)
+    # friso cromado do para-choque dianteiro + refletores traseiros
+    raw_box("FrisoParaChoqueCarro", (L / 2 + 0.006, 0, 0.20),
+        (0.012, 0.40, 0.020), CROMO)
+    for _sy in (0.36, -0.36):
+        raw_box("RefletorTraseiroCarro", (-L / 2 - 0.006, _sy, 0.26),
+            (0.010, 0.070, 0.028), VERMELHO)
 
 
 def build_cadeira():
@@ -1387,8 +1450,16 @@ def build_animal():
                                  (0.02, -0.255, bz + 0.16, 0.07),
                                  (-0.18, 0.25, bz - 0.16, 0.06),
                                  (0.42, -0.23, bz - 0.04, 0.06)):
-            sphere("Mancha", (px * lx, py * 0.96, pz), (ps, ps * 0.09, ps * 0.78),
-                   orelha_m, segments=18, rings=10)
+            # rodada 124: mancha embutida e irregular (principal +
+            # satelite menor deslocado) -- disco unico lia como
+            # placa colada no flanco na previa
+            sphere("Mancha", (px * lx, py * 0.90, pz),
+                   (ps, ps * 0.16, ps * 0.78), orelha_m,
+                   segments=14, rings=8)
+            sphere("ManchaSatelite",
+                   (px * lx + ps * 0.55, py * 0.915, pz + ps * 0.38),
+                   (ps * 0.52, ps * 0.13, ps * 0.44), orelha_m,
+                   segments=12, rings=7)
     sphere("Cabeca", (hx, 0, hz),
            ((0.26 if _fel else 0.29) * hs, (0.26 if _fel else 0.21) * hs,
             0.24 * hs), cabeca_m)
@@ -1397,8 +1468,8 @@ def build_animal():
             sphere("BochechaFelino", (hx + 0.10, sy, hz - 0.10),
                    (0.15 * hs, 0.10 * hs, 0.13 * hs), cabeca_m)
     if PADRAO == "manchas":
-        sphere("ManchaOlho", (hx + 0.12, 0.175, hz + 0.10),
-               (0.11, 0.045, 0.11), orelha_m, segments=18, rings=10)
+        sphere("ManchaOlho", (hx + 0.12, 0.155, hz + 0.10),
+               (0.11, 0.055, 0.11), orelha_m, segments=14, rings=8)
     _mz = 0.20 if _fel else 0.30   # dog muzzle reaches further out
     sphere("Focinho", (hx + _mz * hs, 0, hz - 0.10),
            ((0.13 if _fel else 0.19) * hs, (0.16 if _fel else 0.12) * hs,
@@ -1581,8 +1652,8 @@ def build_animal():
     elif PADRAO == "manchas":
         for sx in (0.38 * lx, -0.38 * lx):
             for sy in (0.245, -0.245):
-                sphere("ManchaPernaAnimal", (sx - 0.02, sy, 0.42 * leg),
-                       (0.07, 0.018, 0.10), orelha_m, segments=14, rings=8)
+                sphere("ManchaPernaAnimal", (sx - 0.02, sy * 0.94, 0.42 * leg),
+                       (0.07, 0.030, 0.10), orelha_m, segments=12, rings=7)
         sphere("ManchaTestaAnimal", (hx + 0.05, 0.10, hz + 0.18),
                (0.08, 0.05, 0.07), orelha_m, segments=14, rings=8)
         # rodada 85: manchas extras no dorso/rabo com intensidade
@@ -1591,10 +1662,10 @@ def build_animal():
               "intensidade", _pad_int)
         for i in range(_n_manchas):
             _mx = (-0.40 + (i % 3) * 0.34) * lx
-            _my = 0.24 if i % 2 == 0 else -0.24
+            _my = 0.222 if i % 2 == 0 else -0.222
             sphere("ManchaExtraAnimal",
                    (_mx, _my, bz + 0.16 - (i // 3) * 0.20),
-                   (0.09, 0.016, 0.08), orelha_m, segments=14, rings=8)
+                   (0.09, 0.032, 0.08), orelha_m, segments=12, rings=7)
     # meia clara: barriga amostrada bem mais clara que o corpo
     _bc = PEC.get("barriga") or ()
     _cc = PEC.get("corpo") or ()
@@ -2698,6 +2769,49 @@ def build_moto():
                                            esc_z + 0.040),
                     (0.016, 0.006, 0.016), PRETO)
 
+    # ---- rodada 121: hardware fino que faltava (cabos, chave,
+    # pedal de partida, mola do descanso, refletor, cabo de vela)
+    if style != "scooter":
+        poly_tube("CaboEmbreagem",
+                  [(bar_x - 0.06, grip_y - 0.06, bar_z + 0.01),
+                   (bar_x + 0.06, 0.10, bar_z - 0.22),
+                   (0.10, 0.13, eng_z + 0.28),
+                   (0.02, 0.16, eng_z + 0.10)], 0.005, PRETO)
+        poly_tube("CaboAcelerador",
+                  [(bar_x - 0.06, -(grip_y - 0.06), bar_z + 0.01),
+                   (bar_x + 0.04, -0.09, bar_z - 0.24),
+                   (0.06, -0.11, eng_z + 0.30),
+                   (-0.02, -0.13, eng_z + 0.16)], 0.005, PRETO)
+        poly_tube("CaboVela",
+                  [(0.16, -0.05, eng_z + 0.34),
+                   (0.10, -0.13, eng_z + 0.30),
+                   (0.05, -0.155, eng_z + 0.24)], 0.006, PRETO)
+        cyl("CachimboVela", (0.045, -0.16, eng_z + 0.225), 0.013,
+            0.045, PRETO, (math.radians(55), 0, 0), vertices=10)
+        # chave na ignicao com chaveiro (perto do painel)
+        cyl("ChaveIgnicao", (bar_x + 0.015, 0.045, bar_z - 0.015),
+            0.011, 0.030, PRATA, (math.radians(90), 0, 0), vertices=10)
+        box("ChaveiroMoto", (bar_x + 0.015, 0.075, bar_z - 0.055),
+            (0.006, 0.016, 0.030), VERMELHO, 0.003,
+            rot=(math.radians(12), 0, 0))
+        # pedal de partida dobrado (lado do escape)
+        poly_tube("PedalPartida",
+                  [(-0.10, -0.175, eng_z + 0.03),
+                   (-0.24, -0.225, eng_z + 0.06),
+                   (-0.30, -0.235, eng_z + 0.13)], 0.009, PRATA)
+        cyl("PontaPedalPartida", (-0.305, -0.245, eng_z + 0.145),
+            0.016, 0.075, PRETO, (math.radians(90), 0, 0), vertices=10)
+        # mola do descanso lateral (zigue-zague curto)
+        poly_tube("MolaDescanso",
+                  [(-0.16, -0.165, eng_z - 0.10),
+                   (-0.185, -0.185, eng_z - 0.16),
+                   (-0.165, -0.200, eng_z - 0.22),
+                   (-0.195, -0.215, eng_z - 0.28)], 0.004, PRATA)
+        for sgn in (1, -1):
+            box("RefletorLateralMoto", (wx_f - 0.03, sgn * 0.078,
+                                        wr_f + 0.20),
+                (0.030, 0.006, 0.016), AMBAR, 0.003)
+
     # ---- rodada 32: peca-assinatura de cada subtipo ----
     # (o que separa uma trail/cross/scooter/esportiva de relance;
     # antes os subtipos diferiam so por proporcao/carenagem)
@@ -3188,12 +3302,16 @@ def build_aviao():
                                  (-0.52, 0.98)], 0.018, TOPO, bevel=0.008,
                      taper=0.9)
         wl.location.y = s * 1.86 * _span
-        # engine on a pylon under the wing, intake ring + fan disc
-        box("Pilone", (0.02, s * 0.88 * _span, 0.60), (0.20, 0.035, 0.14), asa_m, 0.015)
-        cyl("Motor", (0.05, s * 0.88 * _span, 0.44), 0.175, 0.58, faixa_m, (0, math.radians(90), 0))
-        torus("AnelMotor", (0.34, s * 0.88 * _span, 0.44), 0.155, 0.028, CROMO, (0, math.radians(90), 0))
-        cyl("EntradaMotor", (0.33, s * 0.88 * _span, 0.44), 0.145, 0.03, ESCURA, (0, math.radians(90), 0))
-        sphere("ConeMotor", (0.36, s * 0.88 * _span, 0.44), (0.05, 0.05, 0.05), DETALHE)
+        # engine(s) on pylons; rodada 102: 4 motores contados
+        # pela IA = 2 por asa (747/A380), padrao 2 identico
+        _eng_y = (0.62, 1.28) if CONT.get("motores") == 4 else (0.88,)
+        for _ey in _eng_y:
+            _er = 0.145 if len(_eng_y) > 1 else 0.175
+            box("Pilone", (0.02, s * _ey * _span, 0.60), (0.20, 0.035, 0.14), asa_m, 0.015)
+            cyl("Motor", (0.05, s * _ey * _span, 0.44), _er, 0.58, faixa_m, (0, math.radians(90), 0))
+            torus("AnelMotor", (0.34, s * _ey * _span, 0.44), _er * 0.89, 0.028, CROMO, (0, math.radians(90), 0))
+            cyl("EntradaMotor", (0.33, s * _ey * _span, 0.44), _er * 0.83, 0.03, ESCURA, (0, math.radians(90), 0))
+            sphere("ConeMotor", (0.36, s * _ey * _span, 0.44), (0.05, 0.05, 0.05), DETALHE)
         sphere("LuzAsa", (-0.48, s * 1.90 * _span, 0.74), (0.045, 0.045, 0.045),
                VERMELHO if s > 0 else mat("VerdeLuz", (0.02, 0.5, 0.05), 0.3))
     # tail: swept fin (side profile) + logo disc + tapered stabilizers
@@ -3705,6 +3823,45 @@ def build_robo():
                                   z_torso + 0.08 + torso_h * 0.35),
             0.028, 0.05, CROMO, vertices=12)
 
+
+    # rodada 125: hardware fino -- grade de alto-falante (furos),
+    # cabo pescoco-torso, interruptor lateral, LED de status,
+    # parafusos do ombro
+    for _gx in range(4):
+        for _gz in range(3):
+            raw_box("FuroAltoFalanteRobo",
+                    (-torso_hw * 0.42 + _gx * 0.045, chest_y - 0.018,
+                     z_torso - torso_h * 0.40 + _gz * 0.040),
+                    (0.011, 0.008, 0.011), ESCURA)
+    poly_tube("CaboPescocoRobo",
+              [(head_hw * 0.55, torso_hw * 0.30,
+                z_head - head_h * 0.42),
+               (torso_hw * 0.78, torso_hw * 0.42,
+                z_torso + torso_h * 0.42),
+               (torso_hw * 0.70, torso_hw * 0.38,
+                z_torso + torso_h * 0.18)], 0.013, ESCURA)
+    raw_box("InterruptorRobo", (torso_hw + 0.006, -torso_hw * 0.30,
+                                z_torso - torso_h * 0.10),
+            (0.012, 0.045, 0.070), ESCURA)
+    raw_box("AlavancaInterruptorRobo",
+            (torso_hw + 0.020, -torso_hw * 0.30,
+             z_torso - torso_h * 0.10 + 0.018),
+            (0.014, 0.016, 0.030), VERMELHO,
+            rot=(math.radians(18), 0, 0))
+    _led_m = bpy.data.materials.get("BotaoVerde") or eye_m  # reusa material (sem textura nova no .glb)
+    for s in (1, -1):
+        sh_x = s * (torso_hw + arm_r * 0.9)
+        sphere("LedStatusRobo", (sh_x, -arm_r * 1.35,
+                                 sh_z + arm_r * 0.55),
+               (0.020, 0.014, 0.020), _led_m,
+               segments=12, rings=8)
+        for _a in (45, 135, 225, 315):
+            raw_box("ParafusoOmbroRobo",
+                    (sh_x + s * arm_r * 1.45,
+                     math.cos(math.radians(_a)) * arm_r * 1.05,
+                     sh_z + math.sin(math.radians(_a)) * arm_r * 1.05),
+                    (0.010, 0.014, 0.014), CROMO,
+                    rot=(0, 0, math.radians(45)))
 
 
 def build_dinossauro():
@@ -4961,15 +5118,25 @@ def build_drone():
             (math.radians(90), 0, 0))
         sphere("LenteSensorDrone", (sx, -0.36, 0.90), (0.028, 0.015, 0.028), VIDRO)
     sphere("LedDrone", (0, -0.345, 0.78), (0.03, 0.015, 0.03), acento_m)
-    # 4 arms in X + motors + rotor discs with blades
-    for sx in (1, -1):
-        for sy in (1, -1):
-            mx, my = sx * 0.82, sy * 0.64
+    # arms + motors + rotor discs; rodada 102: contagem de
+    # rotores da IA (3/4/6/8; padrao 4 em X, identico ao de antes)
+    _nrot = CONT.get("rotores") if CONT.get("rotores") in (3, 4, 6, 8) else 4
+    if _nrot == 4:
+        _rot_pos = [(sx * 0.82, sy * 0.64) for sx in (1, -1)
+                    for sy in (1, -1)]
+    else:
+        _rot_pos = [(0.88 * math.cos(math.radians(90 + i * 360 / _nrot)),
+                     0.72 * math.sin(math.radians(90 + i * 360 / _nrot)))
+                    for i in range(_nrot)]
+    for mx, my in _rot_pos:
+        if True:
+            sx = 1 if mx >= 0 else -1
+            sy = 1 if my >= 0 else -1
             tube("BracoDrone", (sx * 0.28, sy * 0.20, 0.94), (mx, my, 1.02),
                  0.055, corpo_m, r2=0.045)
             cyl("MotorDrone", (mx, my, 1.06), 0.085, 0.11, rotor_m)
             sphere("CapaMotorDrone", (mx, my, 1.13), (0.055, 0.055, 0.04), acento_m)
-            cyl("DiscoRotorDrone", (mx, my, 1.16), 0.37, 0.012, rotor_m)
+            cyl("DiscoRotorDrone", (mx, my, 1.16), 0.37 if _nrot == 4 else 0.37 * (4 / _nrot) ** 0.5, 0.012, rotor_m)
             for i in range(2):
                 a = math.radians(28 + i * 90 + (18 if sx * sy > 0 else -18))
                 box("PaRotorDrone", (mx, my, 1.175), (0.36, 0.045, 0.008),
@@ -4992,9 +5159,10 @@ def build_drone():
     # rodada 24 drone: accent propeller tips (named PaRotorDrone
     # so they join the rotor pivot), battery seam, downward
     # sensors, gimbal yaw arm, foot pads, arm vents
-    for sx in (1, -1):
-        for sy in (1, -1):
-            mx, my = sx * 0.82, sy * 0.64
+    for mx, my in _rot_pos:
+        if True:
+            sx = 1 if mx >= 0 else -1
+            sy = 1 if my >= 0 else -1
             for i in range(2):
                 a = math.radians(28 + i * 90 + (18 if sx * sy > 0 else -18))
                 for e in (1, -1):
@@ -5222,15 +5390,19 @@ def build_predio():
     box("BasePredio", (0, 0, 0.09), (0.65, 0.53, 0.10),
         shade_mat("BasePredioCor", "parede", 0.62, "plaster",
                   col("principal", (0.5, 0.45, 0.4)), 0.85), 0.015)
-    rows = 7
+    # rodada 102: andares/janelas contados pela IA (padrao 7x4)
+    rows = CONT.get("andares") if isinstance(CONT.get("andares"), int) else 7
+    _cols = CONT.get("janelas_por_andar") \
+        if isinstance(CONT.get("janelas_por_andar"), int) else 4
+    _win_h = min(0.115, (H - 0.62) / max(1, rows - 1) * 0.40)
     for r in range(rows):
         z = 0.42 + r * (H - 0.62) / max(1, rows - 1)
-        for c in range(4):  # front (-Y) window grid, some lit
-            x = -0.45 + c * 0.30
-            lit = (r * 4 + c) % 5 == 0
-            box("JanelaPredio", (x, -0.505, z), (0.095, 0.014, 0.115),
+        for c in range(_cols):  # front (-Y) window grid, some lit
+            x = (-0.45 + c * 0.90 / max(1, _cols - 1)) if _cols > 1 else 0
+            lit = (r * _cols + c) % 5 == 0
+            box("JanelaPredio", (x, -0.505, z), (0.095, 0.014, _win_h),
                 acesa_m if lit else janela_m, 0.008)
-            box("PeitorilPredio", (x, -0.51, z - 0.135), (0.11, 0.02, 0.018), telhado_m, 0.005)
+            box("PeitorilPredio", (x, -0.51, z - _win_h - 0.02), (0.11, 0.02, 0.018), telhado_m, 0.005)
         for sx in (0.625, -0.625):  # side windows
             for c in range(3):
                 y = -0.30 + c * 0.30
@@ -5255,11 +5427,11 @@ def build_predio():
     # rodada 24 predio: window cross frames, balcony rails on the
     # middle floors, storefront at ground level, roof edge lights,
     # AC grilles
-    for r in range(2, 6):
+    for r in range(2, min(6, rows)):
         z = 0.42 + r * (H - 0.62) / max(1, rows - 1)
-        for c in range(4):
-            x = -0.45 + c * 0.30
-            raw_box("CruzJanelaPredio", (x, -0.522, z), (0.010, 0.006, 0.105),
+        for c in range(_cols):
+            x = (-0.45 + c * 0.90 / max(1, _cols - 1)) if _cols > 1 else 0
+            raw_box("CruzJanelaPredio", (x, -0.522, z), (0.010, 0.006, _win_h * 0.92),
                     telhado_m)
             raw_box("CruzJanelaPredioH", (x, -0.522, z), (0.085, 0.006, 0.010),
                     telhado_m)
@@ -9260,7 +9432,6 @@ _marca("preparar_jogo")
 animacoes_jogo()
 _marca("animacoes")
 
-# rodada 100 (so pacote MCP): retry sem previa do modo leve
 if preview and os.environ.get("SOL_NO_PREVIEW") != "1":
     from previa_estudio import render_studio
     angles = {"carro": (48, 0.30), "moto": (40, 0.28), "bicicleta": (40, 0.30),

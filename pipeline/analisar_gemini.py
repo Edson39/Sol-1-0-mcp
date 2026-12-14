@@ -31,6 +31,7 @@ Desligar: SOL_SEM_GEMINI=1. Modelo: SOL_GEMINI_MODEL (padrao
 gemini-3.5-flash-lite). Timeout: SOL_GEMINI_TIMEOUT (padrao 15s).
 """
 import base64
+import hashlib
 import difflib
 import io
 import json
@@ -46,6 +47,9 @@ HOST = "generativelanguage.googleapis.com"
 # gemini-3.5-flash-lite aposentado p/ novos usuarios (404 medido em
 # 2026-12-14; a propria API recomenda o 3.5-flash-lite)
 MODELO_PADRAO = "gemini-3.5-flash-lite"
+# rodada 106: versao do prompt entra na chave do cache; mudou o
+# prompt, sobe a versao e o cache velho nao e reaproveitado
+PROMPT_VERSION = "v2-rodadas101-105"
 
 CATEGORIAS = [
     "humano", "carro", "moto", "cadeira", "animal", "aviao", "barco",
@@ -120,6 +124,99 @@ POSE_PIPELINE = {"em_pe": "em_pe_ou_perfil", "perfil": "em_pe_ou_perfil",
                  "sentado": "sentado", "deitado": "deitado",
                  "costas": "costas"}
 
+# rodada 101: acessorios que a IA ve viram peca no builder.
+# nome IA -> (flag, chave_cor, extras) nas chaves que
+# personalizar_humano.py / montar_objeto.py ja leem. Fora da
+# lista = descartado (builder nao tem a peca; nao inventar flag).
+ACESSORIOS_HUMANO = {
+    "bone": ("hat", "hat_color", {"hat_style": "bone"}),
+    "chapeu": ("hat", "hat_color", {"hat_style": "chapeu"}),
+    "oculos": ("glasses", "glasses_color", {}),
+    "oculos_de_sol": ("glasses", "glasses_color",
+                      {"glasses_style": "sol"}),
+    "oculos_escuros": ("glasses", "glasses_color",
+                       {"glasses_style": "sol"}),
+    "barba": ("beard", "beard_color", {}),
+    "mochila": ("mochila", "mochila_cor", {}),
+    "gravata": ("gravata", "gravata_cor", {}),
+    "cachecol": ("cachecol", "cachecol_cor", {}),
+    "luva": ("luva", "luva_cor", {}),
+    "luvas": ("luva", "luva_cor", {}),
+    "relogio": ("relogio", "relogio_cor", {}),
+    "pulseira": ("pulseira", "pulseira_cor", {}),
+    "brinco": ("brinco", None, {}),
+    "brincos": ("brinco", None, {}),
+    "corrente": ("chain", None, {}),
+    "colar": ("chain", None, {}),
+}
+ACESSORIOS_ANIMAL = {
+    "coleira": ("collar", "collar_color", {}),
+}
+
+# rodada 102: contagem de pecas que a IA consegue contar na foto.
+# chave -> (min, max) aceito; fora da faixa = descartado (contagem
+# absurda da IA nao quebra o molde). Builder le detalhes.contagens.
+# rodada 103: material/acabamento que a IA ve na foto
+MATERIAIS = {"plastico", "metal", "madeira", "tecido", "couro",
+             "borracha", "vidro", "ceramica"}
+ACABAMENTOS = {"fosco", "brilhante", "metalico", "transparente"}
+
+# rodada 109: a IA nomeia a peca do jeito dela ("vidros",
+# "helice", "pneus"); o builder le outra chave ("vidro",
+# "rotor", "rodas"). Sinonimo so vale se a chave destino e
+# lida por algum builder (PECAS_BUILDER) -- nao inventa chave.
+SINONIMOS_PECAS = {
+    "vidros": "vidro", "janelas": "janela", "pneus": "rodas",
+    "pneu": "rodas", "farois": "farol", "lanternas": "lanterna",
+    "para_choque": "parachoque", "helice": "rotor",
+    "helices": "rotor", "propeler": "rotor", "asas": "asa",
+    "paredes": "parede", "portas": "porta", "folhas": "copa",
+    "orelhas": "orelha", "patas": "pata", "guidon": "guidao",
+    "assento_moto": "banco", "selim_moto": "banco",
+    "detalhe_cor": "acento", "base": "base_peca",
+    "topo": "topo_peca", "tela": "display", "ecra": "display",
+    "cabine_carro": "vidro", "capo": "carroceria",
+    "porta_malas": "carroceria", "retrovisor": "carroceria",
+    "retrovisores": "carroceria", "escapamentos": "escapamento",
+    "rodas_dianteiras": "rodas", "rodas_traseiras": "rodas",
+}
+# chaves de pecas que montar_objeto.py le via pmat (levantado
+# por grep); cor da IA pode criar a chave mesmo se a medida das
+# regras nao amostrou aquela peca
+PECAS_BUILDER = {
+    "acento", "aleta", "alface", "almofada", "analogico",
+    "antena_ponta", "arco", "aro", "asa", "assento", "banco",
+    "bandeira", "barriga", "base", "base_peca", "bau", "bico",
+    "bolso", "braco", "bulbo", "cabeca", "cabedal", "cabine",
+    "caixa", "camera", "carne", "carroceria", "casco", "cauda",
+    "cesta", "chamine", "cobertura", "colcha", "concha", "copa",
+    "corpo", "crina", "cupula", "deck", "detalhe_tenis",
+    "display", "encosto", "escala", "espelho", "faixa", "farol",
+    "flor", "focinho", "folha", "fruta", "fuselagem", "gomo",
+    "grade", "grafismo", "guidao", "haste", "janela",
+    "janela_acesa", "lanterna", "lencol", "lente", "livro",
+    "madeira", "massa", "mastro", "moldura", "molho",
+    "mostrador", "motor", "olho", "orelha", "pa", "painel",
+    "pao", "parachoque", "paralama", "parede", "pata", "pe",
+    "pele", "perna", "pernas", "placa", "porta", "prato",
+    "pulseira", "puxador", "quadro", "queijo", "rabo", "rotor",
+    "rotulo", "sela", "selim", "shape", "sola", "superestrutura",
+    "tampa", "tampo", "teclas", "telhado", "teto", "tomate",
+    "topo_peca", "torso", "travesseiro", "tronco", "vaso",
+    "vela", "vidro", "viseira",
+    # amostradas pelo measure e lidas fora do pmat
+    "tanque", "carenagem", "rodas", "escapamento", "padrao",
+}
+
+CONTAGENS = {
+    "rotores": (3, 8),          # drone (4 padrao, 6 hexa, 8 octo)
+    "andares": (2, 15),         # predio
+    "janelas_por_andar": (2, 6),  # predio, fachada
+    "motores": (1, 4),          # aviao comercial (2 ou 4)
+    "rodas": (2, 10),           # registrado; builder usa quando couber
+    "portas": (2, 5),           # carro (registrado)
+}
+
 
 def _norm(s):
     s = unicodedata.normalize("NFKD", str(s or "")).encode(
@@ -151,6 +248,20 @@ def hex_para_linear(h):
         c = ((v >> shift) & 255) / 255.0
         out.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
     return [round(x, 4) for x in out]
+
+
+def _validar_contagens(bruto):
+    out = {}
+    if not isinstance(bruto, dict):
+        return out
+    for chave, (lo, hi) in CONTAGENS.items():
+        try:
+            n = int(bruto.get(chave))
+        except (TypeError, ValueError):
+            continue
+        if lo <= n <= hi:
+            out[chave] = n
+    return out
 
 
 def validar(bruto):
@@ -185,6 +296,21 @@ def validar(bruto):
         padrao = {"tipo": padrao}
     padrao_tipo = _norm(padrao.get("tipo"))
     pose = _norm(bruto.get("pose"))
+    # rodada 101: acessorios [{nome, cor}] ou ["bone", ...]
+    acessorios = {}
+    bruto_ac = bruto.get("acessorios") or []
+    if isinstance(bruto_ac, dict):
+        bruto_ac = [{"nome": k, "cor": v} for k, v in bruto_ac.items()]
+    for item in bruto_ac if isinstance(bruto_ac, list) else []:
+        if isinstance(item, str):
+            nome, cor = _norm(item), None
+        elif isinstance(item, dict):
+            nome = _norm(item.get("nome") or item.get("tipo"))
+            cor = hex_para_linear(item.get("cor"))
+        else:
+            continue
+        if nome and nome not in acessorios:
+            acessorios[nome] = cor
     return {
         "tipo": tipo,
         "subtipo": subtipo,
@@ -195,7 +321,14 @@ def validar(bruto):
         "padrao": padrao_tipo if padrao_tipo in PADROES else None,
         "padrao_cor": hex_para_linear(padrao.get("cor")),
         "pose": pose if pose in POSES else None,
-        "material": _norm(bruto.get("material")) or None,
+        "material": (_norm(bruto.get("material"))
+                     if _norm(bruto.get("material")) in MATERIAIS
+                     else None),
+        "acabamento": (_norm(bruto.get("acabamento"))
+                       if _norm(bruto.get("acabamento")) in ACABAMENTOS
+                       else None),
+        "acessorios": acessorios,
+        "contagens": _validar_contagens(bruto.get("contagens")),
     }
 
 
@@ -212,7 +345,10 @@ Responda SOMENTE um JSON valido, sem markdown, neste formato:
  "padrao": {"tipo": "liso|listras_h|listras_v|dois_tons|manchas",
             "cor": "#rrggbb"},
  "pose": "em_pe|sentado|deitado|costas|perfil",
- "material": "plastico|metal|madeira|tecido|vidro"}
+ "material": "plastico|metal|madeira|tecido|couro|borracha|vidro|ceramica",
+ "acabamento": "fosco|brilhante|metalico|transparente",
+ "acessorios": [{"nome": "bone", "cor": "#rrggbb"}],
+ "contagens": {"rotores": 4}}
 
 categoria DEVE ser exatamente uma destas 81:
 %s
@@ -229,6 +365,16 @@ banco, rodas, motor; pessoa: cabelo, pele, camisa, calca, tenis;
 carro: carroceria, vidros, rodas). Use nomes curtos em portugues.
 cores em hex da cor REAL do objeto (sem sombra/iluminacao).
 pose so importa pra pessoa/animal; nos outros use "em_pe".
+acessorios: SO os que voce ve de verdade. Pessoa: bone, chapeu,
+oculos, oculos_de_sol, barba, mochila, gravata, cachecol, luva,
+relogio, pulseira, brinco, corrente. Animal: coleira. Sem
+acessorio visivel, lista vazia [].
+material/acabamento: o do corpo principal (carro fosco =
+"fosco", cromado = "metalico", garrafa de vidro = material
+"vidro" + "transparente").
+contagens: SO o que der pra contar na foto: drone rotores
+(3/4/6/8); predio andares e janelas_por_andar; aviao motores
+(2 ou 4); carro portas e rodas. Nao chute: sem certeza, omita.
 confianca: 0 a 1, honesta.""" % ", ".join(CATEGORIAS)
 
 PROMPT_TEXTO = PROMPT.replace(
@@ -237,7 +383,14 @@ PROMPT_TEXTO = PROMPT.replace(
     "outros objetos secundarios).",
     "A pessoa descreveu em texto o modelo 3D que quer. Identifique o "
     "objeto principal da descricao e as cores citadas (sem cor citada, "
-    "use a cor mais tipica do objeto).")
+    "use a cor mais tipica do objeto).") + """
+
+Descricao vaga (ex. so \"um carro\") vira especificacao rica e
+tipica: preencha cores por peca coerentes entre si, material,
+acabamento, padrao e contagens tipicas do objeto (carro: 4 rodas,
+4 portas). O que a pessoa citou manda: cor/acessorio/pose citados
+nunca sao trocados. Acessorio de pessoa/animal SO se citado (nao
+invente bone/gravata/coleira). Subtipo: o mais comum do objeto."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -245,15 +398,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("redirect recusado")
 
 
-def _imagem_b64(caminho, max_lado=1024):
-    """Imagem reduzida (max 1024px, JPEG) em base64: rapido e barato."""
+def _imagem_b64(caminho, max_lado=768):
+    """Imagem reduzida (max 768px, JPEG q78) em base64.
+
+    Rodada 107: 1024->768px corta ~40% dos bytes do payload sem
+    perder identificacao (medido na foto real do drone); upload
+    e processamento da IA ficam mais rapidos.
+    """
     try:
         from PIL import Image
         im = Image.open(caminho)
         im = im.convert("RGB")
         im.thumbnail((max_lado, max_lado))
         buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=82)
+        im.save(buf, "JPEG", quality=78)
         return base64.b64encode(buf.getvalue()).decode(), "image/jpeg"
     except Exception:
         dados = open(caminho, "rb").read()
@@ -268,7 +426,11 @@ def chamar_gemini(partes, timeout=None):
     """
     if os.environ.get("SOL_SEM_GEMINI"):
         raise RuntimeError("SOL_SEM_GEMINI ligado")
-    timeout = timeout or float(os.environ.get("SOL_GEMINI_TIMEOUT", "15"))
+    # rodada 107: timeout adaptativo (texto responde mais rapido
+    # que visao); env continua mandando quando definido
+    _tem_imagem = any("inline_data" in parte for parte in partes)
+    timeout = timeout or float(os.environ.get(
+        "SOL_GEMINI_TIMEOUT", "12" if _tem_imagem else "8"))
     modelo = os.environ.get("SOL_GEMINI_MODEL", MODELO_PADRAO)
     url = ("https://%s/v1beta/models/%s:generateContent"
            % (HOST, modelo))
@@ -293,13 +455,22 @@ def chamar_gemini(partes, timeout=None):
         add_surrogate_to_request(req, "custom.gemini",
                                  allowed_hosts=[HOST])
     opener = urllib.request.build_opener(_NoRedirect())
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            dados = json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        # mensagem da API ajuda no diagnostico (nunca contem a chave)
-        detalhe = e.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError("Gemini HTTP %s: %s" % (e.code, detalhe))
+    # rodada 107: retry unico so em erro transitorio do servidor
+    # (500/503) que falhou rapido; 429 (limite) NAO repete --
+    # repetir so gasta mais cota e atrasa o fallback pras regras
+    _inicio = time.time()
+    for _tentativa in (1, 2):
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                dados = json.loads(resp.read().decode("utf-8", "replace"))
+            break
+        except urllib.error.HTTPError as e:
+            detalhe = e.read().decode("utf-8", "replace")[:300]
+            if (_tentativa == 1 and e.code in (500, 503)
+                    and time.time() - _inicio < 4):
+                time.sleep(0.8)
+                continue
+            raise RuntimeError("Gemini HTTP %s: %s" % (e.code, detalhe))
     texto = ""
     for cand in dados.get("candidates") or []:
         for parte in (cand.get("content") or {}).get("parts") or []:
@@ -311,8 +482,131 @@ def chamar_gemini(partes, timeout=None):
     return json.loads(texto)
 
 
+def _cache_dir():
+    return os.environ.get(
+        "SOL_GEMINI_CACHE_DIR",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     ".cache-gemini"))
+
+
+def _cache_ler(chave):
+    """Analise cacheada (dict validado) ou None. TTL 30 dias."""
+    if os.environ.get("SOL_SEM_GEMINI") or \
+            os.environ.get("SOL_GEMINI_SEM_CACHE"):
+        return None
+    try:
+        caminho = os.path.join(_cache_dir(), chave + ".json")
+        dados = json.load(open(caminho))
+        if time.time() - dados.get("ts", 0) > 30 * 86400:
+            return None
+        ia = dados.get("ia")
+        return ia if isinstance(ia, dict) and ia.get("tipo") else None
+    except Exception:
+        return None
+
+
+def _cache_gravar(chave, ia, dhash=None):
+    if os.environ.get("SOL_GEMINI_SEM_CACHE"):
+        return
+    try:
+        os.makedirs(_cache_dir(), exist_ok=True)
+        caminho = os.path.join(_cache_dir(), chave + ".json")
+        tmp = caminho + ".tmp"
+        json.dump({"ts": time.time(), "ia": ia, "dhash": dhash},
+                  open(tmp, "w"))
+        os.replace(tmp, caminho)
+    except Exception:
+        pass  # cache e otimizacao; nunca quebra a entrega
+
+
+def _dhash_imagem(caminho):
+    """Hash perceptual 16x16 (gradiente horizontal).
+
+    Rodada 119: a mesma foto reenviada recomprimida/redimen-
+    sionada pelo Discord nao batia no cache por bytes exatos
+    (teto da rodada 106) e gastava outra chamada da IA.
+    Medido: mesma foto resize+JPEG dista <=4 bits, fotos
+    diferentes >=28 -- limiar 12 e seguro.
+    """
+    try:
+        from PIL import Image
+        g = Image.open(caminho).convert("L").resize((17, 16))
+        px = list(g.tobytes())
+        bits = 0
+        for y in range(16):
+            for x in range(16):
+                bits = (bits << 1) | (1 if px[y * 17 + x]
+                                      > px[y * 17 + x + 1] else 0)
+        return "%064x" % bits
+    except Exception:
+        return None
+
+
+def _cache_ler_perceptual(dhash):
+    if not dhash or os.environ.get("SOL_SEM_GEMINI") or \
+            os.environ.get("SOL_GEMINI_SEM_CACHE"):
+        return None
+    try:
+        alvo = int(dhash, 16)
+        melhor, melhor_dist = None, 13
+        for nome in os.listdir(_cache_dir()):
+            if not nome.endswith(".json"):
+                continue
+            try:
+                dados = json.load(open(os.path.join(_cache_dir(), nome)))
+            except Exception:
+                continue
+            if time.time() - dados.get("ts", 0) > 30 * 86400:
+                continue
+            outro = dados.get("dhash")
+            if not outro:
+                continue
+            dist = bin(alvo ^ int(outro, 16)).count("1")
+            if dist < melhor_dist:
+                ia = dados.get("ia")
+                if isinstance(ia, dict) and ia.get("tipo"):
+                    melhor, melhor_dist = ia, dist
+        return melhor
+    except Exception:
+        return None
+
+
+def _chave_cache(tipo_entrada, conteudo_bytes, versao=None):
+    modelo = os.environ.get("SOL_GEMINI_MODEL", MODELO_PADRAO)
+    h = hashlib.sha256()
+    h.update(tipo_entrada.encode())
+    h.update(b"|")
+    h.update(modelo.encode())
+    h.update(b"|")
+    h.update((versao or PROMPT_VERSION).encode())
+    h.update(b"|")
+    h.update(conteudo_bytes)
+    return h.hexdigest()
+
+
 def analisar_imagem(caminho, timeout=None):
-    """Foto -> dict validado da IA (ou excecao)."""
+    """Foto -> dict validado da IA (ou excecao).
+
+    Rodada 106: mesma foto (hash dos bytes) nao chama a IA de
+    novo -- reaproveita a analise cacheada por 30 dias.
+    """
+    try:
+        chave = _chave_cache("imagem", open(caminho, "rb").read())
+    except Exception:
+        chave = None
+    if chave:
+        ia = _cache_ler(chave)
+        if ia:
+            ia = dict(ia)
+            ia["_cache"] = True
+            return ia
+    dhash = _dhash_imagem(caminho)
+    ia = _cache_ler_perceptual(dhash)
+    if ia:
+        ia = dict(ia)
+        ia["_cache"] = True
+        ia["_cache_perceptual"] = True
+        return ia
     b64, mime = _imagem_b64(caminho)
     bruto = chamar_gemini([
         {"text": PROMPT},
@@ -321,20 +615,68 @@ def analisar_imagem(caminho, timeout=None):
     ia = validar(bruto)
     if not ia:
         raise ValueError("JSON da IA sem categoria valida: %r" % (bruto,))
+    if chave:
+        _cache_gravar(chave, ia, dhash=dhash)
     return ia
 
 
 def analisar_texto(descricao, timeout=None):
+    texto = str(descricao)[:500]
+    # rodada 108: prompt de texto mudou; versao propria na chave
+    chave = _chave_cache("texto", _norm(texto).encode(),
+                         versao="v3-texto108")
+    ia = _cache_ler(chave)
+    if ia:
+        ia = dict(ia)
+        ia["_cache"] = True
+        return ia
     bruto = chamar_gemini([
-        {"text": PROMPT_TEXTO + "\n\nDescricao: " + str(descricao)[:500]},
+        {"text": PROMPT_TEXTO + "\n\nDescricao: " + texto},
     ], timeout=timeout)
     ia = validar(bruto)
     if not ia:
         raise ValueError("JSON da IA sem categoria valida: %r" % (bruto,))
+    _cache_gravar(chave, ia)
     return ia
 
 
-def fundir(analise, ia, cut_path=None):
+def _linear_para_srgb(rgb):
+    out = []
+    for c in (list(rgb) + [0, 0, 0])[:3]:
+        c = max(0.0, min(1.0, float(c)))
+        out.append(c * 12.92 if c <= 0.0031308
+                   else 1.055 * c ** (1 / 2.4) - 0.055)
+    return out
+
+
+def cor_confere_com_foto(cor_ia, paleta):
+    """Rodada 104: cor da IA x cores amostradas dos pixels.
+
+    A IA as vezes inventa a cor tipica do objeto em vez da cor da
+    foto (carro vermelho vira azul). Aceita se existe cor amostrada
+    perto em sRGB (sombra/luz da mesma cor passa: vermelho vivo x
+    vermelho na sombra dista ~0,37); rejeita divergencia grande
+    (azul x paleta vermelha dista >0,5). Cor quase neutra (preto/
+    branco/cinza) aceita se a paleta tem neutro de brilho parecido.
+    """
+    if not paleta:
+        return True
+    ia = _linear_para_srgb(cor_ia)
+    amostras = [_linear_para_srgb(c) for c in paleta]
+    d_min = min(sum((a - b) ** 2 for a, b in zip(ia, am)) ** 0.5
+                for am in amostras)
+    if d_min <= 0.45:
+        return True
+    sat_ia = max(ia) - min(ia)
+    if sat_ia < 0.18:
+        brilho = sum(ia) / 3
+        return any(max(am) - min(am) < 0.25
+                   and abs(sum(am) / 3 - brilho) < 0.38
+                   for am in amostras)
+    return False
+
+
+def fundir(analise, ia, cut_path=None, conferir_cores=False):
     """Funde a IA na analise por regras (dict do extrair_cores).
 
     IA manda na identificacao; regras continuam mandando em medidas
@@ -343,12 +685,44 @@ def fundir(analise, ia, cut_path=None):
     tipo_ia = ia["tipo"]
     tipo_regras = analise.get("tipo")
     analise = dict(analise)
+    # rodada 105: confianca/fallback espertos. IA insegura nao
+    # derruba regra confiante; IA que so viu "objeto" nao apaga
+    # categoria especifica das regras; concordancia soma confianca.
+    conf_ia = ia["confianca"]
+    try:
+        conf_regras = float(analise.get("confianca") or 0)
+    except (TypeError, ValueError):
+        conf_regras = 0.0
+    if tipo_regras and tipo_ia != tipo_regras and (
+            (conf_ia < 0.50 and conf_regras >= 0.70)
+            or (tipo_ia == "objeto" and conf_ia < 0.65
+                and tipo_regras != "objeto" and conf_regras >= 0.55)):
+        analise["identificacao_fonte"] = "regras"
+        analise["descricao_ia"] = ia["descricao"]
+        analise["tipo_ia_descartado"] = tipo_ia
+        analise["confianca_ia_descartada"] = conf_ia
+        analise["segunda_opcao"] = tipo_ia
+        analise["pedido_foto_melhor"] = True
+        motivos = list(analise.get("identificacao_motivos") or [])
+        motivos.append(
+            "IA insegura (%s %.2f); regras confiantes (%s %.2f) "
+            "prevalecem" % (tipo_ia, conf_ia, tipo_regras, conf_regras))
+        analise["identificacao_motivos"] = motivos
+        return analise
     analise["identificacao_fonte"] = "gemini"
     analise["descricao_ia"] = ia["descricao"]
     analise["confianca_regras"] = analise.get("confianca")
     analise["tipo_regras"] = tipo_regras
     analise["tipo"] = tipo_ia
-    analise["confianca"] = ia["confianca"]
+    if tipo_regras == tipo_ia and conf_regras > 0:
+        # concordancia IA+regras: confianca combinada (teto 0,99)
+        analise["confianca"] = round(
+            min(0.99, 1 - (1 - conf_ia) * (1 - conf_regras)), 3)
+    else:
+        analise["confianca"] = conf_ia
+    if analise["confianca"] < 0.60:
+        # entrega mesmo assim; poller avisa e pede foto melhor
+        analise["pedido_foto_melhor"] = True
     motivos = ["IA de visao (Gemini): " + (ia["descricao"] or tipo_ia)]
     if tipo_regras and tipo_regras != tipo_ia:
         motivos.append("regras diriam %s; IA prevalece" % tipo_regras)
@@ -374,6 +748,8 @@ def fundir(analise, ia, cut_path=None):
             print("GEMINI_REMEDIR_ERRO", type(e).__name__, e)
 
     detalhes = dict(analise.get("detalhes") or {})
+    if ia.get("contagens"):
+        detalhes["contagens"] = ia["contagens"]
     if ia["subtipo"]:
         detalhes["subtipo"] = ia["subtipo"]
         if tipo_ia != "humano":
@@ -391,33 +767,165 @@ def fundir(analise, ia, cut_path=None):
         detalhes["pose"] = POSE_PIPELINE[ia["pose"]]
     analise["detalhes"] = detalhes
 
+    # rodada 104: paleta amostrada da foto (antes de sobrescrever)
+    # pra conferir as cores da IA; so no caminho de imagem
+    paleta = []
+    if conferir_cores:
+        for chave in ("principal", "secundaria", "detalhe", "escura",
+                      "extra", "regiao_topo", "regiao_meio",
+                      "regiao_base", "regiao_esquerda",
+                      "regiao_direita", "shirt", "jeans", "hair",
+                      "skin"):
+            if isinstance(analise.get(chave), (list, tuple)):
+                paleta.append(analise[chave])
+        paleta += [c for c in (analise.get("pecas") or {}).values()
+                   if isinstance(c, (list, tuple))]
+    rejeitadas = []
+
     # cores gerais da IA (cor real sem sombra) por cima das amostradas
     for chave in ("principal", "secundaria", "detalhe", "escura"):
         if chave in ia["cores"]:
+            if paleta and not cor_confere_com_foto(ia["cores"][chave],
+                                                   paleta):
+                rejeitadas.append("cores." + chave)
+                continue
             analise[chave] = ia["cores"][chave]
-    if ia["material"] in ("plastico", "metal", "madeira"):
+    if ia.get("material"):
         analise["material"] = ia["material"]
+    if ia.get("acabamento"):
+        analise["acabamento"] = ia["acabamento"]
 
     # cores por peca: so chaves que o builder ja usa (nao inventa
     # chave nova que ninguem le, nao apaga a amostrada sem opiniao)
     pecas = dict(analise.get("pecas") or {})
     for chave, cor in ia["pecas"].items():
-        if chave in pecas:
-            pecas[chave] = cor
+        destino = chave
+        if chave in SINONIMOS_PECAS and chave not in pecas:
+            destino = SINONIMOS_PECAS[chave]
+        elif destino not in pecas and destino not in PECAS_BUILDER:
+            destino = None
+        if destino and (destino in pecas or destino in PECAS_BUILDER):
+            if paleta and not cor_confere_com_foto(cor, paleta):
+                rejeitadas.append("pecas." + chave)
+                continue
+            pecas[destino] = cor
     analise["pecas"] = pecas
+    if rejeitadas:
+        analise["cores_ia_rejeitadas"] = rejeitadas
+
+    # rodada 101: acessorios da IA ligam a peca no builder (a IA
+    # so LIGA: acessorio que as regras viram e a IA nao listou
+    # continua; cor da IA sobrescreve a amostrada)
+    tabela_ac = (ACESSORIOS_HUMANO if tipo_ia == "humano"
+                 else ACESSORIOS_ANIMAL if tipo_ia == "animal"
+                 else {})
+    aplicados = []
+    for nome, cor in (ia.get("acessorios") or {}).items():
+        if nome not in tabela_ac:
+            continue
+        flag, chave_cor, extras = tabela_ac[nome]
+        analise[flag] = True
+        analise.update(extras)
+        if cor and chave_cor:
+            analise[chave_cor] = cor
+        aplicados.append(nome)
+    if aplicados:
+        analise["acessorios_ia"] = aplicados
 
     # pessoa: roupa/cabelo da IA nas chaves do humano base
     if tipo_ia == "humano":
         mapa = {"cabelo": "hair", "pele": "skin", "camisa": "shirt",
-                "blusa": "shirt", "calca": "jeans", "tenis": "shoe",
-                "sapato": "shoe", "bone": "hat_color",
-                "chapeu": "hat_color"}
+                "blusa": "shirt", "camiseta": "shirt",
+                "calca": "jeans", "tenis": "shoe",
+                "sapato": "shoe", "sapatos": "shoe",
+                "bone": "hat_color", "chapeu": "hat_color",
+                "vestido": "vestido_cor", "saia": "vestido_cor",
+                "shorts": "jeans", "bermuda": "jeans",
+                "oculos": "glasses_color", "barba": "beard_color"}
         for chave, cor in ia["pecas"].items():
             if chave in mapa:
+                if paleta and not cor_confere_com_foto(cor, paleta):
+                    rejeitadas.append("humano." + chave)
+                    continue
                 analise[mapa[chave]] = cor
                 if mapa[chave] == "hat_color":
                     analise["hat"] = True
+                elif mapa[chave] == "vestido_cor":
+                    analise["vestido"] = True
+                    # torso do humano base pinta com shirt: vestido
+                    # de uma cor so precisa das duas chaves
+                    analise["shirt"] = cor
+                elif mapa[chave] == "glasses_color":
+                    analise["glasses"] = True
+                elif mapa[chave] == "beard_color":
+                    analise["beard"] = True
+                if chave in ("shorts", "bermuda"):
+                    analise["shorts"] = True
+    if rejeitadas:
+        analise["cores_ia_rejeitadas"] = rejeitadas
     return analise
+
+
+def _telemetria(evento):
+    """Rodada 110: log local da IA (JSONL), sem dado pessoal.
+
+    So numeros/categorias: fonte, tipo, confiancas, segundos,
+    quantas cores rejeitadas/acessorios/contagens. NUNCA imagem,
+    descricao nem texto do usuario. Desligar:
+    SOL_GEMINI_TELEMETRIA=0. Caminho alternativo: valor = caminho.
+    """
+    destino = os.environ.get("SOL_GEMINI_TELEMETRIA", "")
+    if destino == "0":
+        return
+    if not destino:
+        destino = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            ".telemetria-gemini.jsonl")
+    try:
+        evento = dict(evento)
+        evento["ts"] = int(time.time())
+        with open(destino, "a") as fh:
+            fh.write(json.dumps(evento) + "\n")
+    except Exception:
+        pass  # telemetria nunca quebra a entrega
+
+
+def resumo_telemetria(caminho=None):
+    caminho = caminho or os.environ.get(
+        "SOL_GEMINI_TELEMETRIA") or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            ".telemetria-gemini.jsonl")
+    eventos = []
+    try:
+        for linha in open(caminho):
+            try:
+                eventos.append(json.loads(linha))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    if not eventos:
+        return {"eventos": 0}
+    fontes = {}
+    for e in eventos:
+        fontes[e.get("fonte", "?")] = fontes.get(e.get("fonte", "?"), 0) + 1
+    tempos = [e["segundos"] for e in eventos
+              if isinstance(e.get("segundos"), (int, float))]
+    confs = [e["confianca"] for e in eventos
+             if isinstance(e.get("confianca"), (int, float))]
+    return {
+        "eventos": len(eventos),
+        "fontes": fontes,
+        "segundos_medio": round(sum(tempos) / len(tempos), 2)
+        if tempos else None,
+        "confianca_media": round(sum(confs) / len(confs), 3)
+        if confs else None,
+        "discordancias": sum(1 for e in eventos
+                             if e.get("tipo") != e.get("tipo_regras")
+                             and e.get("tipo_regras")),
+        "cores_rejeitadas": sum(e.get("cores_rejeitadas", 0)
+                                for e in eventos),
+    }
 
 
 def enriquecer(cores_path, imagem_original, cut_path=None, timeout=None):
@@ -432,10 +940,32 @@ def enriquecer(cores_path, imagem_original, cut_path=None, timeout=None):
     except Exception as e:
         print("GEMINI_FALLBACK_REGRAS", type(e).__name__, str(e)[:200])
         analise["identificacao_fonte"] = "regras"
+        _telemetria({"fonte": "regras_fallback",
+                     "tipo": analise.get("tipo"),
+                     "tipo_regras": analise.get("tipo"),
+                     "confianca": analise.get("confianca"),
+                     "segundos": round(time.time() - inicio, 2),
+                     "erro": type(e).__name__})
         json.dump(analise, open(cores_path, "w"))
         return analise, None
-    analise = fundir(analise, ia, cut_path=cut_path)
+    tipo_regras = analise.get("tipo")
+    conf_regras = analise.get("confianca")
+    analise = fundir(analise, ia, cut_path=cut_path,
+                     conferir_cores=True)
     analise["gemini_segundos"] = round(time.time() - inicio, 2)
+    _telemetria({
+        "fonte": "cache" if ia.get("_cache") else
+                 analise.get("identificacao_fonte", "gemini"),
+        "tipo": analise.get("tipo"), "tipo_regras": tipo_regras,
+        "confianca": analise.get("confianca"),
+        "confianca_regras": conf_regras,
+        "segundos": analise["gemini_segundos"],
+        "cores_rejeitadas": len(analise.get("cores_ia_rejeitadas")
+                                or []),
+        "acessorios": len(analise.get("acessorios_ia") or []),
+        "contagens": sorted((analise.get("detalhes") or {})
+                            .get("contagens") or {}),
+    })
     json.dump(analise, open(cores_path, "w"))
     print("GEMINI_OK", ia["tipo"], ia["subtipo"], ia["confianca"],
           "%.1fs" % analise["gemini_segundos"], ia["descricao"])
@@ -444,7 +974,9 @@ def enriquecer(cores_path, imagem_original, cut_path=None, timeout=None):
 
 def main():
     args = sys.argv[1:]
-    if args[:1] == ["--so-ia"] and len(args) == 2:
+    if args[:1] == ["--telemetria"]:
+        print(json.dumps(resumo_telemetria(), ensure_ascii=False))
+    elif args[:1] == ["--so-ia"] and len(args) == 2:
         print(json.dumps(analisar_imagem(args[1]), ensure_ascii=False))
     elif args[:1] == ["--texto"] and len(args) == 2:
         print(json.dumps(analisar_texto(args[1]), ensure_ascii=False))

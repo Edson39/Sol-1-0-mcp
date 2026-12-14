@@ -15,6 +15,7 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from texturas import image_from_rgba, mat_textured
 from primitivas import (apply_pending, box as _pbox, cone as _pcone,
+                        raw_box as _praw,
                         cyl as _pcyl, finish as _finish, scale_about,
                         sphere as _psphere, torus as _ptorus)
 
@@ -785,6 +786,36 @@ if COLORS.get("luva"):
                      segments=16, rings=12)
             _ptorus("PunhoLuva", (_mx, _my, zmin + H * 0.545),
                     0.048, 0.016, _luv_m, major_seg=18, minor_seg=8)
+
+# rodada 123: detalhe fino de roupa que faltava — bolsos
+# dianteiros da calca (costura diagonal), botao do jeans, barra
+# da camiseta e sulcos do solado do tenis
+if not _vestido:
+    for _sy in (1, -1):
+        _praw("BolsoCalca", (_hip_x + 0.002, _sy * 0.105,
+                            zmin + H * 0.505),
+             (0.004, 0.040, 0.006), MATS["stitch"],
+             rot=(_sy * _math.radians(38), 0, 0))
+        _praw("BolsoCalcaBaixo", (_hip_x - 0.004, _sy * 0.128,
+                                 zmin + H * 0.472),
+             (0.004, 0.006, H * 0.020), MATS["stitch"])
+    _cyl("BotaoJeans", (_hip_x + 0.020, 0, zmin + H * 0.542),
+         0.015, 0.009, MATS["silver"], rot=(0, _math.radians(90), 0))
+    _barra = _ptorus("BarraCamiseta", (0, 0, zmin + H * 0.568),
+                     0.155, 0.015, MATS["shirt"],
+                     major_seg=24, minor_seg=6)
+    scale_about(_barra, (0, 0, zmin + H * 0.568), (0.84, 1.06, 0.75))
+for _sy in (1, -1):
+    _foot = [v for v in _feet if v.y * _sy > 0.02]
+    if not _foot:
+        continue
+    _fx0, _fx1 = min(v.x for v in _foot), max(v.x for v in _foot)
+    _fy = sum(v.y for v in _foot) / len(_foot)
+    for _i in range(4):
+        _praw("SulcoSolado",
+             (_fx0 + (_fx1 - _fx0) * (0.18 + _i * 0.21),
+              _fy + _sy * 0.058, zmin + H * 0.012),
+             (0.008, 0.006, 0.012), MATS["dark"])
 
 # merge detail objects by material (curls, spikes, folds...) so the
 # .glb stays small; body mesh and photo decal stay untouched
